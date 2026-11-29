@@ -20,7 +20,7 @@ use aws_sdk_elasticloadbalancingv2::{
 };
 use aws_sdk_s3::{
     operation::{
-        delete_object::DeleteObjectOutput,
+        delete_object::{DeleteObjectError, DeleteObjectOutput},
         get_object::{GetObjectError, GetObjectOutput},
         list_objects_v2::ListObjectsV2Output,
     },
@@ -232,6 +232,45 @@ async fn a_database_drop_failure_after_destroy_preserves_the_state_object() -> T
     );
     assert_eq!(drop_database.num_calls(), 1);
     assert_eq!(delete.num_calls(), 0);
+    assert!(
+        project
+            .terraform_calls()
+            .iter()
+            .any(|call| call == "env: apply -input=false backstage-aws.tfplan")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_state_deletion_failure_after_teardown_is_returned() -> TestResult {
+    let mut project = Project::new()?;
+    let env_state = state("env/pr-38.tfstate", ENV_STATE);
+    let base = state("base/terraform.tfstate", BASE_STATE);
+    let drop_database = database_task("drop", project.log(), true);
+    let delete_failed = mock!(aws_sdk_s3::Client::delete_object)
+        .match_requests(|request| request.key() == Some("env/pr-38.tfstate"))
+        .then_error(|| DeleteObjectError::unhandled("AccessDenied"));
+    project.ctx.s3 = mock_client!(
+        aws_sdk_s3,
+        RuleMode::MatchAny,
+        [&env_state, &base, &delete_failed]
+    );
+    project.ctx.ecs = mock_client!(
+        aws_sdk_ecs,
+        RuleMode::MatchAny,
+        [&drop_database, &stopped(0)]
+    );
+    let error = match env_down(&project.ctx).await {
+        Ok(_) => return Err("state deletion succeeded".into()),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), "AWS_FAILED");
+    let message = error.to_string();
+    assert!(message.contains("DeleteObject"), "{message}");
+    assert_eq!(
+        (drop_database.num_calls(), delete_failed.num_calls()),
+        (1, 1)
+    );
     assert!(
         project
             .terraform_calls()

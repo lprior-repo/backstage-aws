@@ -5,9 +5,8 @@
 | Area | Disposition |
 |---|---|
 | BH01–BH11, BH13–BH21, CF01 | Current source has the repairs described below; offline evidence is recorded, not independently rerun here. |
-| BH12 | Open: Unix process-group descendant cleanup is implemented; non-Unix cleanup currently targets only the direct child. |
-| TE01, TE03, TE05–TE08, TE10–TE13, TE15–TE16 | Consumer-facing regression evidence exists in source/tests or the logged runtime rehearsal. |
-| TE02, TE04, TE09, TE14, TE17 | Open test gaps: rotation service batching, state-delete failure, comprehensive no-approval side effects, direct environment parsing, and mixed-container task failure. |
+| BH12 | Accepted platform limit: Unix process-group descendant cleanup is implemented and tested. Non-Unix cleanup still targets only the direct child. The supported deploy target is Linux. |
+| TE01–TE17 | Consumer-facing regression evidence exists in source/tests. TE02, TE04, TE09, TE14, and TE17 were still open on 2026-11-15 and now have direct tests. |
 | Live boundaries | IAM/KMS, ECS/Fargate/RDS, GitHub OAuth, DNS/TLS, recovery, startup SLO and cross-account restore remain unverified. |
 
 No independent patch-review approval, formal proof, coverage percentage, or performance improvement is claimed. Offline mocks do not establish live AWS behavior.
@@ -33,7 +32,7 @@ Paths use `crates/backstage_aws/src/` unless prefixed `template/`.
 | BH09 | P2 | Relative Terraform executable paths change meaning after chdir | Fixed | `settings.rs::Settings::terraform_path`; `explicit_relative_terraform_path_executes_from_stack_working_directory` |
 | BH10 | P2 | Actions environment incorrectly implies bot ownership for PAT-authored comments | Fixed | `github.rs::comment_identity`; `actions_pat_uses_the_authenticated_user_instead_of_the_actions_bot` |
 | BH11 | P2 | Subprocess stdin delivery happens outside its deadline | Fixed | `process.rs::{execute,collect_io,read_stdout}`; `blocked_stdin_timeout_terminates_direct_child` |
-| BH12 | P2 | Timeout/cancellation does not own descendants on every target | Open; Unix mitigation only | `process.rs::{spawn_owned,stop_child}`; Unix descendant tests `timeout_terminates_live_leader_and_descendant`, `caller_cancellation_kills_the_entire_process_group`. Other targets kill only the direct child. |
+| BH12 | P2 | Timeout/cancellation does not own descendants on every target | Accepted on non-Unix; Unix tested | `process.rs::{spawn_owned,stop_child}`; Unix descendant tests `timeout_terminates_live_leader_and_descendant`, `caller_cancellation_kills_the_entire_process_group`. Other targets kill only the direct child. Linux is the deploy and CI target; no Windows job-object implementation is claimed. |
 | BH13 | P1 | Concurrent rotations and mutable AWSPENDING can diverge database/current credentials | Fixed | `ops/rotate.rs::{reserve_role_change,stage_new_password,promote_version,restart_services}`, `ops/rotation/state.rs::validate_attempt_transition`; three rotation entrypoint regressions below |
 | BH14 | P2 | Expanded psql arguments expose the application password | Fixed | `template/infra/base/scripts/rotate-db.sh` feeds stdin to `psql \password`; actual SQL rotation/error rehearsal in `runtime/check-v8.json` |
 | BH15 | P2 | Archive-listed cleanup leaves obsolete seed schemas/data | Fixed | `template/infra/base/scripts/restore-seed.sh` guarded stage/cutover and old `seed_previous_*` cleanup; actual restore rehearsal in `runtime/check-v8.json` |
@@ -74,22 +73,22 @@ The IDs below map to the numbered oracles above in order.
 | ID | Status | Current evidence or remaining gap |
 |---|---|---|
 | TE01 | Fixed | `ops/dump.rs::dump_request_contains_exact_database_and_operation_key_values`, `an_existing_user_file_is_not_overwritten_and_downloads_are_private`, and dump stream-failure regressions |
-| TE02 | Open | Rotation entrypoint coverage: `ops/rotation/behavior_tests.rs::{rotation_pins_versions_and_checkpoints_before_effects_then_promotes_restarts_and_completes,rotation_observed_failure_returns_without_retry_and_later_approval_retries_same_versions,rotation_resumes_an_uncertain_reserved_attempt_without_restaging_secret_or_changing_token}`. `ops/rotate.rs::restart_services` batching has no multi-batch test. |
+| TE02 | Fixed | Rotation entrypoint coverage remains in `ops/rotation/behavior_tests.rs`. `ops/rotate.rs::waiter_batches` is what `restart_services` polls with, and `service_restarts_wait_in_describe_services_batches` checks a 21-service cluster splits into DescribeServices-sized batches. |
 | TE03 | Fixed | `ops/env.rs::{wait_rollout,rollout,wait_healthy,has_healthy_target}`; `ops/env/tests/rollout.rs` and `ops/env/tests.rs::{environment_status_is_not_ready_when_ecs_is_not_active_even_with_a_healthy_target,environment_status_is_not_ready_when_active_ecs_has_no_healthy_targets,environment_status_is_not_ready_for_an_unhealthy_target,environment_status_is_ready_only_when_ecs_and_the_target_are_ready}` |
-| TE04 | Open | `ops/env/tests.rs::a_database_drop_failure_after_destroy_preserves_the_state_object` verifies failed DB drop preserves state. `ops/env.rs::env_down` propagates DeleteObject errors, but no state-deletion failure test was found. |
+| TE04 | Fixed | `ops/env/tests.rs::a_database_drop_failure_after_destroy_preserves_the_state_object` verifies failed DB drop preserves state. `a_state_deletion_failure_after_teardown_is_returned` verifies a DeleteObject failure after destroy and database drop is returned as `AWS_FAILED`. |
 | TE05 | Fixed | `ops/scan.rs::{run,gate}` and scan SDK/severity/freshness regressions, including `scan_uses_the_requested_digest_and_maps_actual_severity_counts` |
 | TE06 | Fixed | `ops/secrets.rs::{set_identity_stores_exact_arn_camel_case_credentials_and_version,set_identity_sanitizes_the_service_error}`; rotation secret version/storage assertions in `ops/rotation/behavior_tests.rs` |
 | TE07 | Fixed | `onboarding/probe/tests.rs::account_and_identity_center_safety_evidence_blocks_unsafe_states` |
 | TE08 | Fixed | `onboarding/probe/tests.rs::dns_delegation_distinguishes_required_actions_from_external_failures`; `onboarding/probe/dns.rs::{zone_data,public_zone,nameservers}` |
-| TE09 | Open | `ctx.rs::require_approval` guards the remote mutation entrypoints; `terraform/tests.rs::nothing_runs_without_approval` verifies Terraform has no command or file side effect. No corresponding full no-side-effect oracle covers every mutator. |
+| TE09 | Fixed | `tests/cli.rs::every_remote_mutation_without_approval_makes_no_changes` runs every remote mutator through the real binary without `--approve` and requires `APPROVAL_REQUIRED` with an empty project directory. |
 | TE10 | Fixed | `ops/build.rs::{build_with_docker,ensure_builder,login}`; `build_pushes_the_requested_tag_and_looks_up_that_exact_ecr_image`, `docker_build_failure_prevents_the_ecr_digest_lookup`, and builder validation regressions |
 | TE11 | Fixed | `terraform/tests/contract.rs::the_stacks_declare_every_output_read_from_them` asserts the dump task-definition output |
 | TE12 | Fixed | `process.rs::{execute,stop_child}`; blocked-stdin, timeout, cancellation, and descendant-held-stdout tests in `process.rs::tests` |
 | TE13 | Fixed | `github/tests.rs::{missing_expected_request_fails_after_a_bounded_accept_deadline,refuses_to_create_after_bounded_full_pagination}` |
-| TE14 | Open | `settings/derived.rs::the_settings_file_roundtrips_literal_values_without_pinning_a_namespace` checks summary output under an isolated environment. CLI inputs use `#[arg(env = ...)]`; no direct environment-input parsing test was found. |
+| TE14 | Fixed | `tests/cli.rs::deployment_settings_are_read_from_the_environment_without_flags` supplies every deployment setting through `BACKSTAGE_AWS_*` and no flags. `env up` reaches `APPROVAL_REQUIRED`, which validation refuses to do when a required setting is missing. |
 | TE15 | Fixed | `cli.rs::check_request`, `lib.rs::run`, `check.rs::check`; `terraform/tests.rs::apply_runs_exactly_the_plan_it_wrote_against_the_namespace_state`; local runtime evidence `runtime/check-v8.json` and `runtime/check-v8.stderr` |
 | TE16 | Fixed | `settings/derived.rs::production_without_explicit_auth_defaults_to_github`, `onboarding/probe/tests.rs::error_codes_are_extracted_without_stderr_payload`, and `ops/secrets.rs::set_identity_sanitizes_the_service_error` |
-| TE17 | Open | `db.rs::task_succeeded` requires a nonempty container list and every exit code zero; no mixed-container failure regression was found. |
+| TE17 | Fixed | `db.rs::one_failed_container_fails_the_task_when_another_exits_zero` runs a stopped task whose containers exit 0 and 1 and requires `DB_TASK_FAILED`. |
 
 
 The original broader mutation-survival statements were source-based inference, not executed mutation evidence.

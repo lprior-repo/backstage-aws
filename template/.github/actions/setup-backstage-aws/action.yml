@@ -34,10 +34,13 @@ runs:
       run: |
         set -euo pipefail
         directory="$(mktemp -d)"
-        gh release download "v__BACKSTAGE_AWS_CLI_VERSION__" \
+        if ! gh release download "v__BACKSTAGE_AWS_CLI_VERSION__" \
           --repo "__BACKSTAGE_AWS_CLI_REPOSITORY__" \
           --pattern backstage-aws-x86_64-unknown-linux-gnu.tar.gz \
-          --dir "$directory"
+          --dir "$directory"; then
+          echo "::error::Attested CLI release v__BACKSTAGE_AWS_CLI_VERSION__ is not available from __BACKSTAGE_AWS_CLI_REPOSITORY__. Publish it by pushing that tag on the merged CLI commit. Do not install an unattested build."
+          exit 1
+        fi
         gh attestation verify "$directory/backstage-aws-x86_64-unknown-linux-gnu.tar.gz" \
           --repo "__BACKSTAGE_AWS_CLI_REPOSITORY__"
         tar -xzf "$directory/backstage-aws-x86_64-unknown-linux-gnu.tar.gz" -C "$directory"

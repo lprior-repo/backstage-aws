@@ -31,7 +31,8 @@ impl Workspace {
     /// Terraform's errored.tfstate for post-mortem inspection.
     fn retain(&mut self) {
         if let Some(temp) = self.temp.take() {
-            let _ = temp.keep();
+            // `keep` persists the directory; the returned path is already stored.
+            drop(temp.keep());
         }
         eprintln!("Terraform workspace retained: {}", self.path.display());
     }

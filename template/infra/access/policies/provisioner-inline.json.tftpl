@@ -37,6 +37,8 @@
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-portal-execution")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-admin-task")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-admin-execution")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-task")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-execution")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-flow-logs")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-github-deploy")}
       ]
@@ -53,6 +55,8 @@
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-portal-execution")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-admin-task")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-admin-execution")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-task")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-execution")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-flow-logs")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-github-deploy")}
       ],
@@ -70,7 +74,9 @@
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-portal-task")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-portal-execution")},
         ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-admin-task")},
-        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-admin-execution")}
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-admin-execution")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-task")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-execution")}
       ],
       "Condition": {
         "StringEquals": {
@@ -133,21 +139,42 @@
       "Resource": ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-*")}
     },
     {
+      "Sid": "CreateWorkloadBoundary",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreatePolicy",
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion",
+        "iam:ListPolicyVersions",
+        "iam:ListPolicyTags",
+        "iam:TagPolicy",
+        "iam:UntagPolicy"
+      ],
+      "Resource": ${jsonencode(boundary_arn)}
+    },
+    {
       "Sid": "NoBoundaryPolicyEditing",
       "Effect": "Deny",
       "Action": [
-        "iam:CreatePolicy",
         "iam:DeletePolicy",
         "iam:CreatePolicyVersion",
         "iam:DeletePolicyVersion",
-        "iam:SetDefaultPolicyVersion",
-        "iam:TagPolicy",
-        "iam:UntagPolicy"
+        "iam:SetDefaultPolicyVersion"
       ],
       "Resource": [
         ${jsonencode(boundary_arn)},
         ${jsonencode("arn:${partition}:iam::${account_id}:policy/${name}-provisioner-*")}
       ]
+    },
+    {
+      "Sid": "NoSelfCapabilityPolicies",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicy",
+        "iam:TagPolicy",
+        "iam:UntagPolicy"
+      ],
+      "Resource": ${jsonencode("arn:${partition}:iam::${account_id}:policy/${name}-provisioner-*")}
     },
     {
       "Sid": "ProjectCluster",

@@ -126,8 +126,22 @@
       "Resource": "*"
     },
     {
+      "Sid": "CloneNamespaceDatabase",
       "Effect": "Allow",
-      "Action": "s3:ListBucket",
+      "Action": "ecs:RunTask",
+      "Resource": ${jsonencode(clone_task_definition_arn)},
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": ${jsonencode(ecs_cluster_arn)}
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
       "Resource": ${jsonencode(state_bucket_arn)}
     },
     {
@@ -151,6 +165,18 @@
         "kms:GenerateDataKey"
       ],
       "Resource": ${jsonencode(state_kms_key_arn)}
+    },
+    {
+      "Sid": "DescribeProjectKeysForEncryptedLogGroups",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
+      "Resource": ${jsonencode(project_kms_key_arn)},
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": ${jsonencode(project_name)},
+          "aws:RequestedRegion": ${jsonencode(aws_region)}
+        }
+      }
     }
   ]
 }

@@ -364,6 +364,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn one_failed_container_fails_the_task_when_another_exits_zero() {
+        let stopped = mock!(Client::describe_tasks).then_output(|| {
+            let task = Task::builder()
+                .task_arn(TASK)
+                .last_status("STOPPED")
+                .containers(Container::builder().exit_code(0).build())
+                .containers(Container::builder().exit_code(1).build());
+            DescribeTasksOutput::builder().tasks(task.build()).build()
+        });
+        assert_eq!(
+            run(&[&started(), &stopped], Vec::new()).await,
+            Err("DB_TASK_FAILED")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_container_that_fails_or_never_reports_an_exit_code_fails_the_task() {
         for exit_code in [Some(1), None] {
             let stopped =

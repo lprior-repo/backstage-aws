@@ -91,6 +91,40 @@ run "preview_role_trusts_the_repository_and_nothing_wider" {
     condition     = aws_iam_role.github_deploy[0].permissions_boundary == "arn:aws:iam::123456789012:policy/backstage-workload-boundary"
     error_message = "The GitHub deploy role must attach the exact account and project workload permissions boundary."
   }
+  assert {
+    condition = contains(one([
+      for statement in jsondecode(aws_iam_policy.workload_boundary.policy).Statement : statement.Resource
+      if try(statement.Sid, "") == "NamedWorkloadCapabilities"
+    ]), "arn:aws:logs:us-east-1:123456789012:log-group:/backstage/backstage/*:log-stream:*")
+    error_message = "The workload boundary must allow this project's log streams, or Fargate cannot create them."
+  }
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_role_policy.github_deploy[0].policy).Statement : statement
+      if contains(flatten([statement.Action]), "ecs:RunTask")
+      ]).Resource == "arn:aws:ecs:us-east-1:123456789012:task-definition/backstage-db-admin-clone:*" && one([
+      for statement in jsondecode(aws_iam_role_policy.github_deploy[0].policy).Statement : statement
+      if contains(flatten([statement.Action]), "ecs:RunTask")
+    ]).Condition.ArnEquals["ecs:cluster"] == "arn:aws:ecs:us-east-1:123456789012:cluster/backstage-cluster"
+    error_message = "Preview deploys clone the namespace database and must not run any other task definition."
+  }
+  assert {
+    condition = contains(flatten([
+      for statement in jsondecode(aws_iam_role_policy.github_deploy[0].policy).Statement : statement.Action
+      if statement.Resource == "arn:aws:s3:::backstage-123456789012-us-east-1-tfstate"
+    ]), "s3:GetBucketLocation")
+    error_message = "The S3 backend needs the state bucket's region before it can read or write state."
+  }
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_policy.workload_boundary.policy).Statement : statement
+      if try(statement.Sid, "") == "DescribeProjectKeys"
+      ]).Action == "kms:DescribeKey" && one([
+      for statement in jsondecode(aws_iam_role_policy.github_deploy[0].policy).Statement : statement
+      if try(statement.Sid, "") == "DescribeProjectKeysForEncryptedLogGroups"
+    ]).Condition.StringEquals["aws:ResourceTag/Project"] == "backstage"
+    error_message = "Encrypted environment log groups require DescribeKey on project keys, in both the deploy role and its boundary."
+  }
 }
 
 run "production_role_trusts_the_main_branch_only" {

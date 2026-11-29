@@ -60,10 +60,49 @@ run "default_access_cannot_enable_dns_or_account_controls" {
   assert {
     condition = one([
       for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement :
-      statement.Effect == "Deny" && contains(statement.Action, "iam:CreatePolicyVersion") && contains(statement.Resource, "arn:aws:iam::123456789012:policy/portal-provisioner-*")
+      statement.Effect == "Deny" && contains(statement.Action, "iam:CreatePolicyVersion") && contains(statement.Resource, "arn:aws:iam::123456789012:policy/portal-provisioner-*") && contains(statement.Resource, "arn:aws:iam::123456789012:policy/portal-workload-boundary")
       if try(statement.Sid, "") == "NoBoundaryPolicyEditing"
     ])
     error_message = "The provisioner must not rewrite its own capabilities or the workload boundary."
+  }
+  assert {
+    condition = alltrue([
+      for role in [
+        "arn:aws:iam::123456789012:role/portal-db-lifecycle-task",
+        "arn:aws:iam::123456789012:role/portal-db-lifecycle-execution"
+        ] : contains(one([
+          for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Resource
+          if try(statement.Sid, "") == "CreateOnlyBoundedRoles"
+          ]), role) && contains(one([
+          for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Resource
+          if try(statement.Sid, "") == "PassEcsRoles"
+      ]), role)
+    ])
+    error_message = "Base must be able to create and pass the database lifecycle roles."
+  }
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Resource
+      if try(statement.Sid, "") == "CreateWorkloadBoundary"
+    ]) == "arn:aws:iam::123456789012:policy/portal-workload-boundary"
+    error_message = "Bootstrap must be able to create the workload boundary."
+  }
+  assert {
+    condition = !contains(one([
+      for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Action
+      if try(statement.Sid, "") == "NoBoundaryPolicyEditing"
+    ]), "iam:CreatePolicy")
+    error_message = "The provisioner must not be able to publish a new workload-boundary policy version."
+  }
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_policy.operations.policy).Statement : statement
+      if try(statement.Sid, "") == "ManageProjectBudget"
+      ]).Resource == ["arn:aws:budgets::123456789012:budget/portal-monthly"] && contains(one([
+        for statement in jsondecode(aws_iam_policy.operations.policy).Statement : statement.Action
+        if try(statement.Sid, "") == "ManageProjectBudget"
+    ]), "budgets:CreateBudget")
+    error_message = "A configured budget email must be creatable on the single project budget."
   }
 }
 

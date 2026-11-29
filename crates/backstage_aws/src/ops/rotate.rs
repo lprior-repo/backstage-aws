@@ -583,7 +583,7 @@ async fn restart_services(ctx: &Ctx, cluster: &str) -> Result<Vec<String>> {
             .map_err(|error| Error::aws_failed("ecs", "UpdateService", error.to_string()))?;
     }
     // DescribeServices, which the waiter polls, accepts ten services a call.
-    for batch in services.chunks(10) {
+    for batch in waiter_batches(services) {
         ctx.ecs
             .wait_until_services_stable()
             .cluster(cluster)
@@ -595,11 +595,35 @@ async fn restart_services(ctx: &Ctx, cluster: &str) -> Result<Vec<String>> {
     Ok(services.to_vec())
 }
 
+/// `DescribeServices` accepts at most ten services. A larger cluster is polled
+/// in successive batches after every service has been asked to redeploy.
+const SERVICE_WAITER_BATCH: usize = 10;
+
+fn waiter_batches<T>(services: &[T]) -> impl Iterator<Item = &[T]> {
+    services.chunks(SERVICE_WAITER_BATCH)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aws_sdk_secretsmanager::{Client, operation::get_secret_value::GetSecretValueOutput};
     use aws_smithy_mocks::{Rule, RuleMode, mock, mock_client};
+
+    #[test]
+    fn service_restarts_wait_in_describe_services_batches() {
+        let services: Vec<_> = (0..21).map(|index| format!("svc-{index}")).collect();
+        let batches: Vec<_> = waiter_batches(&services).map(|batch| batch.len()).collect();
+        assert_eq!(
+            batches,
+            vec![
+                SERVICE_WAITER_BATCH,
+                SERVICE_WAITER_BATCH,
+                21 - (SERVICE_WAITER_BATCH * 2)
+            ]
+        );
+        assert!(waiter_batches(&services[..0]).next().is_none());
+        assert_eq!(waiter_batches(&services[..SERVICE_WAITER_BATCH]).count(), 1);
+    }
 
     const SECRET: &str = "arn:aws:secretsmanager:us-east-1:123456789012:secret:portal/db";
     const OPERATION_VERSION: &str = "11111111-1111-4111-8111-111111111111";

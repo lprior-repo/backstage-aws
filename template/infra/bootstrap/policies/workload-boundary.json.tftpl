@@ -44,6 +44,7 @@
       "Resource": [
         ${jsonencode("arn:${partition}:ecr:${region}:${account_id}:repository/${name}/portal")},
         ${jsonencode("arn:${partition}:logs:${region}:${account_id}:log-group:/backstage/${name}/*")},
+        ${jsonencode("arn:${partition}:logs:${region}:${account_id}:log-group:/backstage/${name}/*:log-stream:*")},
         ${jsonencode("arn:${partition}:ecs:${region}:${account_id}:service/${name}-cluster/${name}-*")},
         ${jsonencode("arn:${partition}:ecs:${region}:${account_id}:task-definition/${name}-*:*")},
         ${jsonencode("arn:${partition}:ecs:${region}:${account_id}:task/${name}-cluster/*")},
@@ -135,6 +136,18 @@
         ${jsonencode("arn:${partition}:s3:::${name}-${account_id}-${region}-tfstate")},
         ${jsonencode("arn:${partition}:s3:::${name}-${account_id}-${region}-seed")}
       ]
+    },
+    {
+      "Sid": "DescribeProjectKeys",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
+      "Resource": ${jsonencode("arn:${partition}:kms:${region}:${account_id}:key/*")},
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": ${jsonencode(name)},
+          "aws:RequestedRegion": ${jsonencode(region)}
+        }
+      }
     },
     {
       "Sid": "DecryptProjectSecretKey",
