@@ -44,7 +44,7 @@ Review the plan, then apply it:
 terraform -chdir="$ACCESS_DIR" apply -input=false access.tfplan
 ```
 
-The stack creates a one-hour scoped provisioner permission set and a workload boundary; it is not an administrator role. Preserve and back up its owner-managed Terraform state separately. `enable_account_controls=true` temporarily allows the default bootstrap account baseline; after bootstrap, set it to `false`, plan and apply again. If the account is already managed and you will skip that baseline, leave this value `false` and set `BACKSTAGE_AWS_ACCOUNT_BASELINE=false`.
+The stack creates a one-hour scoped provisioner permission set; it is not an administrator role. Bootstrap creates the workload boundary. This permission set may create that one policy and may not publish a new version of it or of its own capability policies. Preserve and back up the access stack's owner-managed Terraform state separately. `enable_account_controls=true` temporarily allows the default bootstrap account baseline; after bootstrap, set it to `false`, plan and apply again. If the account is already managed and you will skip that baseline, leave this value `false` and set `BACKSTAGE_AWS_ACCOUNT_BASELINE=false`.
 
 Configure a short-lived AWS profile for the assigned user, then sign in:
 

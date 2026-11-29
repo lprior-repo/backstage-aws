@@ -126,8 +126,22 @@
       "Resource": "*"
     },
     {
+      "Sid": "CloneNamespaceDatabase",
       "Effect": "Allow",
-      "Action": "s3:ListBucket",
+      "Action": "ecs:RunTask",
+      "Resource": ${jsonencode(clone_task_definition_arn)},
+      "Condition": {
+        "ArnEquals": {
+          "ecs:cluster": ${jsonencode(ecs_cluster_arn)}
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
       "Resource": ${jsonencode(state_bucket_arn)}
     },
     {

@@ -71,6 +71,7 @@ resource "aws_iam_role_policy" "github_deploy" {
       "arn:${data.aws_partition.current.partition}:elasticloadbalancing:${var.aws_region}:${var.aws_account_id}:listener-rule/app/${var.name}-alb/*"
     ]
     log_group_arn                = "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${var.aws_account_id}:log-group:/backstage/${var.name}/*"
+    clone_task_definition_arn    = "arn:${data.aws_partition.current.partition}:ecs:${var.aws_region}:${var.aws_account_id}:task-definition/${var.name}-db-admin-clone:*"
     state_bucket_arn             = local.bucket_arn
     base_state_object_arn        = "${local.bucket_arn}/base/terraform.tfstate"
     environment_state_object_arn = "${local.bucket_arn}/env/*"

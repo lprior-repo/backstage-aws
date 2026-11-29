@@ -72,6 +72,11 @@ impl Backend {
 pub async fn run(project: &Path, postgres_bin: Option<&Path>) -> Result<Vec<String>> {
     let tools = discover_tools(postgres_bin)?;
     verify_tool_versions(&tools).await?;
+    // Child processes run with a different working directory. A relative
+    // project such as `.` would make `tar` and Node look for the bundle and
+    // config under that other directory.
+    let project = canonical_project(project)?;
+    let project = project.as_path();
     let app = project.join("app");
     let archive = app.join("packages/backend/dist/bundle.tar.gz");
     if !archive.is_file() {
@@ -986,6 +991,22 @@ fn reserve_port() -> Result<u16> {
         .map(|address| address.port())
         .map_err(|error| failure("local runtime", error.to_string()))
 }
+fn canonical_project(project: &Path) -> Result<PathBuf> {
+    let anchored = if project.is_absolute() {
+        project.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| failure("local runtime", error.to_string()))?
+            .join(project)
+    };
+    anchored.canonicalize().map_err(|error| {
+        failure(
+            "local runtime",
+            format!("project directory {}: {error}", anchored.display()),
+        )
+    })
+}
+
 fn text(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| failure("local runtime", "temporary path is not valid UTF-8"))
@@ -999,7 +1020,10 @@ fn failure(tool: &str, detail: impl Into<String>) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{EXPECTED_RESTORE, supported_postgres_version, validate_restored_records};
+    use super::{
+        EXPECTED_RESTORE, canonical_project, supported_postgres_version, validate_restored_records,
+    };
+    use std::{fs, path::Path, process::Command};
 
     #[test]
     fn postgres_version_is_supported_only_when_major_is_sixteen() {
@@ -1019,5 +1043,63 @@ mod tests {
             .is_err()
         );
         assert!(validate_restored_records("seed|alpha|one\nseed|beta|two\n").is_err());
+    }
+
+    fn relative_from_cwd(path: &Path) -> std::path::PathBuf {
+        let cwd = std::env::current_dir().expect("cwd");
+        let path = path.canonicalize().expect("project");
+        let cwd_parts: Vec<_> = cwd.components().collect();
+        let path_parts: Vec<_> = path.components().collect();
+        let shared = cwd_parts
+            .iter()
+            .zip(path_parts.iter())
+            .take_while(|(left, right)| left == right)
+            .count();
+        let mut relative = std::path::PathBuf::new();
+        for _ in 0..cwd_parts.len().saturating_sub(shared) {
+            relative.push("..");
+        }
+        for component in path_parts.into_iter().skip(shared) {
+            relative.push(component.as_os_str());
+        }
+        relative
+    }
+
+    #[test]
+    fn a_relative_project_bundle_extracts_from_the_app_directory() {
+        let project = tempfile::tempdir().expect("project");
+        let dist = project.path().join("app/packages/backend/dist");
+        fs::create_dir_all(&dist).expect("dist");
+        fs::write(project.path().join("marker.txt"), b"backend-marker").expect("marker");
+        let archive = dist.join("bundle.tar.gz");
+        let packed = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(project.path())
+            .arg("marker.txt")
+            .status()
+            .expect("tar create");
+        assert!(packed.success());
+
+        let relative = relative_from_cwd(project.path());
+        assert!(relative.is_relative());
+        let rooted = canonical_project(&relative).expect("canonical project");
+        let bundle = rooted.join("app/packages/backend/dist/bundle.tar.gz");
+        assert!(bundle.is_absolute());
+        let destination = tempfile::tempdir().expect("destination");
+        let extracted = Command::new("tar")
+            .current_dir(rooted.join("app"))
+            .arg("-xzf")
+            .arg(&bundle)
+            .arg("-C")
+            .arg(destination.path())
+            .status()
+            .expect("tar extract");
+        assert!(extracted.success());
+        assert_eq!(
+            fs::read(destination.path().join("marker.txt")).expect("extracted"),
+            b"backend-marker"
+        );
     }
 }

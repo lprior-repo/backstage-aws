@@ -127,6 +127,38 @@ fn every_remote_mutation_without_approval_makes_no_changes() -> TestResult {
 }
 
 #[test]
+fn deployment_settings_are_read_from_the_environment_without_flags() -> TestResult {
+    let (_dir, terraform_flag) = terraform("1.17.2")?;
+    let terraform_path = terraform_flag
+        .strip_prefix("--terraform=")
+        .ok_or("terraform fixture flag")?;
+    let output = Command::new(BINARY)
+        .args(["env", "up"])
+        .env_clear()
+        .envs([
+            ("BACKSTAGE_AWS_NAME", "portal"),
+            ("BACKSTAGE_AWS_AWS_ACCOUNT_ID", "123456789012"),
+            ("BACKSTAGE_AWS_AWS_REGION", "us-east-1"),
+            ("BACKSTAGE_AWS_DOMAIN_NAME", "preview.example.com"),
+            ("BACKSTAGE_AWS_ROUTE53_ZONE_ID", "Z123456789ABC"),
+            ("BACKSTAGE_AWS_GITHUB_REPOSITORY", "example/portal"),
+            ("BACKSTAGE_AWS_OWNER_GITHUB_ID", "123456"),
+            ("BACKSTAGE_AWS_NAMESPACE", "from-env"),
+            ("BACKSTAGE_AWS_TERRAFORM", terraform_path),
+        ])
+        .output()?;
+    let document: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(document.get("ok"), Some(&Value::from(false)));
+    assert_eq!(
+        document.pointer("/error/code"),
+        Some(&Value::from("APPROVAL_REQUIRED"))
+    );
+    assert_eq!(document.get("command"), Some(&Value::from("env up")));
+    Ok(())
+}
+
+#[test]
 fn any_other_terraform_version_is_a_failed_precondition() -> TestResult {
     let (_dir, terraform) = terraform("1.9.0")?;
     let mut args = SETTINGS.to_vec();
