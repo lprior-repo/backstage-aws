@@ -60,6 +60,11 @@ pub(crate) enum Command {
         output: PathBuf,
     },
     #[command(
+        about = "Write a local HTML report of offline Cargo and Terraform checks. Does not call AWS or apply.",
+        long_about = "Writes verify-report.html (or --report) and one JSON document. From the CLI source checkout it runs cargo fmt, cargo check, cargo clippy, and cargo test. It then runs Terraform 1.17.2 fmt, init -backend=false, validate, and test on the generated access, bootstrap, base, and env stacks. --runtime adds the offline application rehearsal. --plan runs terraform plan without writing a plan file; it never runs terraform apply and is not a deploy. No AWS SDK call is made. A passing report is not a live account, the attested v0.1.0 release, GitHub OIDC, Route 53, or up --approve."
+    )]
+    Verify(crate::verify::VerifyArgs),
+    #[command(
         about = "Validate Terraform offline, optionally including the Backstage application. Needs no AWS credentials."
     )]
     Check {
@@ -262,6 +267,7 @@ pub(crate) const fn command_name(command: &Command) -> &'static str {
     match command {
         Command::Setup(_) => "setup",
         Command::Init { .. } => "init",
+        Command::Verify(_) => "verify",
         Command::Check { .. } => "check",
         Command::Doctor => "doctor",
         Command::Bootstrap => "bootstrap",
@@ -290,6 +296,9 @@ pub(crate) async fn dispatch(ctx: &Ctx, command: &Command) -> Result<Value> {
     match command {
         Command::Setup(args) => crate::onboarding::run(&ctx.settings.settings, args).await,
         Command::Init { output } => value(crate::template::render_template(&ctx.settings, output)?),
+        Command::Verify(_) => Err(Error::state_failed(
+            "verify is handled before AWS clients are created",
+        )),
         Command::Check {
             app,
             runtime,

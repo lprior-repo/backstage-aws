@@ -4,6 +4,9 @@
 .DS_Store
 *.swp
 
+# Local operator verification report (`backstage-aws verify`)
+verify-report.html
+
 # Never commit local Terraform or operator state produced while testing the template
 .terraform/
 *.tfstate

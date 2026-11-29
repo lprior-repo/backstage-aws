@@ -1,15 +1,16 @@
 # CLI reference
 
-`backstage-aws` is non-interactive. Settings, defaults and validation: [settings](settings.md). Stdout/errors: [output contract](output-and-errors.md). Global options work before or after any subcommand; flags override environment variables. `setup`, `check`, and project-local `plugin`, `config`, and `dev` do not need deployment settings; other commands validate them.
+`backstage-aws` is non-interactive. Settings, defaults and validation: [settings](settings.md). Stdout/errors: [output contract](output-and-errors.md). Global options work before or after any subcommand; flags override environment variables. `setup`, `check`, `verify`, and project-local `plugin`, `config`, and `dev` do not need deployment settings; other commands validate them.
 
 ## Commands
 
-`setup` discovers prerequisites without deployment settings; `check` runs offline. Project-local commands also bypass deployment settings and Terraform. Other commands validate deployment settings. Terraform 1.17.2 is required except for `init`, `setup`, `doctor`, standalone `check --release-archive`, and project-local commands (discovery checks it when reached).
+`setup` discovers prerequisites without deployment settings; `check` and `verify` run offline. Project-local commands also bypass deployment settings and Terraform. Other commands validate deployment settings. Terraform 1.17.2 is required except for `init`, `setup`, `doctor`, standalone `check --release-archive`, and project-local commands (`verify` checks the version itself and records a mismatch in the report). Discovery checks Terraform when that stage is reached.
 
 | Command | Options | Approval | Result |
 |---|---|---:|---|
 | `setup` | `--aws-cli PATH`, `--profile NAME` | No | Read-only ordered discovery; one next action and resumable argv. Ready means run `doctor`, not deployed. |
 | `init --output DIR` | required | No | Render project; destination must be new. Writes `environments/<environment>.env`. |
+| `verify` | `--report FILE`, `--runtime`, `--postgres-bin DIR` (requires `--runtime`), `--plan`, `--source DIR` | No | Local HTML report plus JSON. Cargo fmt/check/clippy/test from the CLI source checkout, then Terraform 1.17.2 fmt/init/validate/test on the generated stacks. See below. |
 | `check` | `--app`, `--runtime`, `--postgres-bin DIR` (requires `--runtime`), `--release-archive FILE` | No | Offline Terraform validation/tests; optionally build the app, rehearse native PostgreSQL/app behavior, or smoke-test a release archive. See below. |
 | `doctor` | — | No | Check Terraform, the selected container engine (Docker Buildx or Podman), Git, AWS identity/account, GitHub admin access. No changes. |
 | `bootstrap` | — | Yes | Configure Terraform state, GitHub OIDC deploy role and optional account baseline; write env settings. Repeatable. |
@@ -54,6 +55,17 @@ backstage-aws --project ./portal env up --namespace pr-42 --pull-request 42 --ap
 ```
 
 CI loads `environments/<environment>.env` and assumes the bootstrap role via GitHub OIDC. No GitHub deployment Environments are used or required; see [OIDC troubleshooting](../troubleshooting.md#github-oidc-and-permissions).
+
+## Local verification report
+
+`verify` writes `verify-report.html` (override with `--report`) and one JSON document. It does not call the AWS SDK, run `terraform apply`, create resources, or publish a release. From the CLI source checkout it runs `cargo fmt`, `cargo check`, `cargo clippy`, and `cargo test`, then renders a temporary project with example settings (account `123456789012`) and runs Terraform 1.17.2 `fmt`, `init -backend=false`, `validate`, and `test` on `access`, `bootstrap`, `base`, and `env`. Pass `--project` to check an existing generated project instead of the example. `--source` selects the checkout when it is not the current directory or an ancestor of the project.
+
+```sh
+cargo run --locked --bin backstage-aws -- verify --report verify-report.html
+cargo run --locked --bin backstage-aws -- verify --runtime --postgres-bin /usr/lib/postgresql/16/bin --report verify-report.html
+```
+
+Open the HTML file. `verified_locally` is what ran. `not_verified` stays not checked: a real account, release `v0.1.0` and its attestation, GitHub OIDC, Route 53, `terraform plan`, `terraform apply`, and `up --approve`. `--runtime` adds the offline app build and PostgreSQL 16 rehearsal. `--plan` is opt-in and runs `terraform plan -input=false -lock=false -refresh=false` with no `-out`; it can use ambient credentials and still does not apply. A passing report is not a live deploy. A failed local check exits 4 with the report in `error.details` and in the HTML file.
 
 ## Offline acceptance
 

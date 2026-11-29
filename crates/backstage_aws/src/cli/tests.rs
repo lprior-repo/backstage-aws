@@ -23,6 +23,33 @@ fn fck_nat_flags_parse_as_global_settings() -> TestResult {
 }
 
 #[test]
+fn verify_flags_parse_without_deployment_settings() -> TestResult {
+    let parsed = Cli::try_parse_from([
+        "backstage-aws",
+        "verify",
+        "--report",
+        "out.html",
+        "--plan",
+        "--runtime",
+        "--postgres-bin",
+        "/usr/lib/postgresql/16/bin",
+        "--source",
+        "/src/backstage-aws",
+    ])?;
+    let Command::Verify(args) = parsed.command else {
+        return Err("verify arguments were not parsed".into());
+    };
+    assert!(args.plan);
+    assert!(args.runtime);
+    assert_eq!(args.report, std::path::PathBuf::from("out.html"));
+    assert_eq!(
+        args.postgres_bin.as_deref(),
+        Some(std::path::Path::new("/usr/lib/postgresql/16/bin"))
+    );
+    Ok(())
+}
+
+#[test]
 fn fck_nat_explicit_false_is_accepted() -> TestResult {
     let explicit = Cli::try_parse_from(["backstage-aws", "--fck-nat", "false", "setup"])?;
     assert!(!explicit.settings.network.fck_nat);

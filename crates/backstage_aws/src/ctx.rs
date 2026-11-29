@@ -207,9 +207,16 @@ pub(crate) fn print_failure(command: &str, error: &Error) -> Result<()> {
         "message": error.to_string(),
         "retryable": error.retryable()
     });
-    if let Error::SetupBlocked(report) = error {
-        let details =
-            serde_json::to_value(report).map_err(|error| Error::state_failed(error.to_string()))?;
+    let details = match error {
+        Error::SetupBlocked(report) => Some(
+            serde_json::to_value(report).map_err(|error| Error::state_failed(error.to_string()))?,
+        ),
+        Error::VerifyFailed(report) => Some(
+            serde_json::to_value(report).map_err(|error| Error::state_failed(error.to_string()))?,
+        ),
+        _ => None,
+    };
+    if let Some(details) = details {
         failure
             .as_object_mut()
             .ok_or_else(|| Error::state_failed("error envelope is not an object"))?

@@ -15,6 +15,8 @@ Success keys: `ok`, `command`, `result`; failure keys: `ok`, `command`, `error` 
 
 Blocked `setup` adds `error.details`: ordered `checks`, one `next` action, `resume` argv and non-secret `environment`. Status `verified` is observed evidence; `action_required`, `blocked` and `not_checked` mean the stage is incomplete. Reruns rediscover state; no completion journal.
 
+Failed `verify` adds `error.details` with the same report written to the HTML file: `verified_locally` for checks that ran, and `not_verified` for checks that did not. `aws_sdk_called` is false and `terraform_apply` is `not_run`. Exit 4 / `TOOL_FAILED` means a local check failed, not that AWS rejected a deploy.
+
 ## Exit and error codes
 
 | Exit | Code | Meaning | Retryable |

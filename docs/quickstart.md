@@ -24,6 +24,20 @@ cargo install --locked --path crates/backstage_aws
 
 The repository pins Rust 1.99.1. This installs the CLI from source; it does not replace the published release required by generated workflows.
 
+Confirm the CLI and Terraform path on this machine before any AWS command. From the source checkout:
+
+```sh
+cargo run --locked --bin backstage-aws -- verify --report verify-report.html
+```
+
+Open `verify-report.html`. The page lists checks that ran separately from items that were not checked. Add the offline application rehearsal with:
+
+```sh
+cargo run --locked --bin backstage-aws -- verify --runtime --postgres-bin /usr/lib/postgresql/16/bin --report verify-report.html
+```
+
+`--plan` runs `terraform plan` without writing a plan file and still does not apply. The report does not call the AWS SDK, create resources, or publish `v0.1.0`. A passing page is not a live deploy.
+
 ## 3. Set deployment settings
 
 Log in to GitHub first. Set the values below for your account and the **new Backstage repository**, not this CLI repository. The AWS profile must be configured for the target account (assumed role recommended).
