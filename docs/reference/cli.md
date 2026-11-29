@@ -65,7 +65,7 @@ cargo run --locked --bin backstage-aws -- verify --report verify-report.html
 cargo run --locked --bin backstage-aws -- verify --runtime --postgres-bin /usr/lib/postgresql/16/bin --report verify-report.html
 ```
 
-Open the HTML file. `verified_locally` is what ran. `not_verified` stays not checked: a real account, release `v0.1.0` and its attestation, GitHub OIDC, Route 53, `terraform plan`, `terraform apply`, and `up --approve`. `--runtime` adds the offline app build and PostgreSQL 16 rehearsal. `--plan` is opt-in and runs `terraform plan -input=false -lock=false -refresh=false` with no `-out`; it can use ambient credentials and still does not apply. A passing report is not a live deploy. A failed local check exits 4 with the report in `error.details` and in the HTML file.
+Open the HTML file. `verified_locally` is what ran. `not_verified` stays not checked: a real account, release `v0.1.0` and its attestation, GitHub OIDC, Route 53, `terraform plan`, `terraform apply`, and `up --approve`. `--runtime` adds the offline app build and PostgreSQL 16 rehearsal. `--plan` is opt-in and runs `terraform plan -input=false -lock=false -refresh=false` with no `-out`; it can use ambient credentials and still does not apply. A passing report is not a live deploy. A failed local check exits 4 and still writes the full page, including both groups and the footer; the same report is in `error.details`. CI runs this command with real Cargo and Terraform 1.17.2 and uploads `verify-report.html`.
 
 ## Offline acceptance
 
