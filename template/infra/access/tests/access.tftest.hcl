@@ -81,17 +81,18 @@ run "default_access_cannot_enable_dns_or_account_controls" {
     error_message = "Base must be able to create and pass the database lifecycle roles."
   }
   assert {
-    condition = (
-      one([
-        for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement
-        if try(statement.Sid, "") == "CreateWorkloadBoundary"
-      ]).Resource == "arn:aws:iam::123456789012:policy/portal-workload-boundary" &&
-      !contains(one([
-        for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Action
-        if try(statement.Sid, "") == "NoBoundaryPolicyEditing"
-      ]), "iam:CreatePolicy")
-    )
-    error_message = "Bootstrap must be able to create the workload boundary, and must not be able to publish a new policy version."
+    condition = one([
+      for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Resource
+      if try(statement.Sid, "") == "CreateWorkloadBoundary"
+    ]) == "arn:aws:iam::123456789012:policy/portal-workload-boundary"
+    error_message = "Bootstrap must be able to create the workload boundary."
+  }
+  assert {
+    condition = !contains(one([
+      for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Action
+      if try(statement.Sid, "") == "NoBoundaryPolicyEditing"
+    ]), "iam:CreatePolicy")
+    error_message = "The provisioner must not be able to publish a new workload-boundary policy version."
   }
   assert {
     condition = one([
