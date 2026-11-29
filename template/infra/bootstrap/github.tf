@@ -76,6 +76,8 @@ resource "aws_iam_role_policy" "github_deploy" {
     base_state_object_arn        = "${local.bucket_arn}/base/terraform.tfstate"
     environment_state_object_arn = "${local.bucket_arn}/env/*"
     state_kms_key_arn            = aws_kms_key.state.arn
+    project_kms_key_arn          = "arn:${data.aws_partition.current.partition}:kms:${var.aws_region}:${var.aws_account_id}:key/*"
+    aws_region                   = var.aws_region
   })))
 }
 

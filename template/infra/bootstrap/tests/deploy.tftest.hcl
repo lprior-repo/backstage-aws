@@ -115,6 +115,16 @@ run "preview_role_trusts_the_repository_and_nothing_wider" {
     ]), "s3:GetBucketLocation")
     error_message = "The S3 backend needs the state bucket's region before it can read or write state."
   }
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_policy.workload_boundary.policy).Statement : statement
+      if try(statement.Sid, "") == "DescribeProjectKeys"
+      ]).Action == "kms:DescribeKey" && one([
+      for statement in jsondecode(aws_iam_role_policy.github_deploy[0].policy).Statement : statement
+      if try(statement.Sid, "") == "DescribeProjectKeysForEncryptedLogGroups"
+    ]).Condition.StringEquals["aws:ResourceTag/Project"] == "backstage"
+    error_message = "Encrypted environment log groups require DescribeKey on project keys, in both the deploy role and its boundary."
+  }
 }
 
 run "production_role_trusts_the_main_branch_only" {

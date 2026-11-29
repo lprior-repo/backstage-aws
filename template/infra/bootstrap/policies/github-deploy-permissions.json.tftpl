@@ -165,6 +165,18 @@
         "kms:GenerateDataKey"
       ],
       "Resource": ${jsonencode(state_kms_key_arn)}
+    },
+    {
+      "Sid": "DescribeProjectKeysForEncryptedLogGroups",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
+      "Resource": ${jsonencode(project_kms_key_arn)},
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": ${jsonencode(project_name)},
+          "aws:RequestedRegion": ${jsonencode(aws_region)}
+        }
+      }
     }
   ]
 }

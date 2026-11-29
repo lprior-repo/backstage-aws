@@ -138,6 +138,18 @@
       ]
     },
     {
+      "Sid": "DescribeProjectKeys",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
+      "Resource": ${jsonencode("arn:${partition}:kms:${region}:${account_id}:key/*")},
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Project": ${jsonencode(name)},
+          "aws:RequestedRegion": ${jsonencode(region)}
+        }
+      }
+    },
+    {
       "Sid": "DecryptProjectSecretKey",
       "Effect": "Allow",
       "Action": "kms:Decrypt",
