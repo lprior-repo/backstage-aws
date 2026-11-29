@@ -29,6 +29,16 @@ jobs:
           node-version: 24.22.1
       - name: Install native offline acceptance prerequisites
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3 make g++ pkg-config libsecret-1-dev postgresql-16
+      - name: Write the offline verification report
+        run: |
+          set -euo pipefail
+          target/release/backstage-aws verify --runtime --postgres-bin /usr/lib/postgresql/16/bin --report "$GITHUB_WORKSPACE/verify-report.html"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: verify-report
+          path: verify-report.html
+          if-no-files-found: error
       - name: Initialize and check generated project offline
         env:
           BACKSTAGE_AWS_NAME: example-portal

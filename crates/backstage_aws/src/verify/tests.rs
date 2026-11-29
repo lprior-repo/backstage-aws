@@ -199,8 +199,33 @@ async fn a_failed_cargo_check_still_finishes_the_report() -> TestResult {
         Some(CheckStatus::Passed)
     );
     assert!(report.html_path.ends_with("verify-report.html"));
-    assert!(fs::read_to_string(&report.html_path)?.contains("Local checks failed"));
+    let html = fs::read_to_string(&report.html_path)?;
+    assert!(html.contains("<h1>Local checks failed</h1>"));
+    assert!(html.contains("<h2>Verified locally</h2>"));
+    assert!(html.contains("<h2>Not verified</h2>"));
+    assert!(html.contains("cargo.clippy"));
+    assert!(html.contains(">Failed</span>"));
+    for id in [
+        "aws_account",
+        "release_v0_1_0",
+        "github_oidc",
+        "route53",
+        "up_approve",
+        "terraform_apply",
+        "terraform.plan",
+    ] {
+        assert!(html.contains(id), "{id}");
+        assert_eq!(
+            status_of(&report, id).map(|check| check.status),
+            Some(CheckStatus::NotChecked),
+            "{id}"
+        );
+    }
+    assert!(html.contains("<footer>"));
+    assert!(html.contains("Offline checks are not live AWS"));
+    assert!(html.trim_end().ends_with("</html>"));
     assert!(!report.aws_sdk_called);
+    assert_eq!(report.terraform_apply, "not_run");
     Ok(())
 }
 
