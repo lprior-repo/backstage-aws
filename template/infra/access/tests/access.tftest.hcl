@@ -93,6 +93,16 @@ run "default_access_cannot_enable_dns_or_account_controls" {
     )
     error_message = "Bootstrap must be able to create the workload boundary, and must not be able to publish a new policy version."
   }
+  assert {
+    condition = one([
+      for statement in jsondecode(aws_iam_policy.operations.policy).Statement : statement
+      if try(statement.Sid, "") == "ManageProjectBudget"
+      ]).Resource == ["arn:aws:budgets::123456789012:budget/portal-monthly"] && contains(one([
+        for statement in jsondecode(aws_iam_policy.operations.policy).Statement : statement.Action
+        if try(statement.Sid, "") == "ManageProjectBudget"
+    ]), "budgets:CreateBudget")
+    error_message = "A configured budget email must be creatable on the single project budget."
+  }
 }
 
 run "optional_permissions_are_scoped_and_fit_aws_policy_limits" {
