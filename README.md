@@ -26,6 +26,8 @@ Follow the [quickstart](docs/quickstart.md) in a dedicated preview account. Afte
 
 The first `up --approve` builds and pushes the initial image locally, so Docker Engine with Buildx, or Podman (`--container-engine podman`), is required. Later pull-request workflows build images in GitHub Actions. Those workflows require the matching published CLI release and verify its attestation.
 
+Before the first AWS command, `backstage-aws verify` writes a local HTML report of the offline Cargo and Terraform checks. Open that file to see what ran and what still needs a real account. Details: [quickstart](docs/quickstart.md).
+
 ## Local app work
 
 See the [local development guide](docs/guides/local-development.md), [plugin guide](docs/guides/plugins.md), and [CLI reference](docs/reference/cli.md).

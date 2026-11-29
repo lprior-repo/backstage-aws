@@ -204,3 +204,77 @@ fn check_needs_no_settings_and_init_writes_a_project_once() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn verify_postgres_bin_requires_runtime() -> TestResult {
+    let refused = run(&["verify", "--postgres-bin=/tmp/postgres"])?;
+    assert_eq!(
+        failure(&refused),
+        (Some(2), Some(false), Some("INVALID_INPUT"))
+    );
+    Ok(())
+}
+
+#[test]
+fn verify_reports_offline_checks_without_applying() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin)?;
+    std::fs::write(bin.join("cargo"), "#!/bin/sh\nexit 0\n")?;
+    std::fs::set_permissions(
+        bin.join("cargo"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )?;
+    let terraform = bin.join("terraform-1.17.2");
+    std::os::unix::fs::symlink(FAKE_TERRAFORM, &terraform)?;
+    let source = root.path().join("source");
+    std::fs::create_dir_all(source.join("template/infra/access"))?;
+    std::fs::create_dir_all(source.join("crates/backstage_aws"))?;
+    std::fs::write(source.join("Cargo.toml"), "[workspace]\n")?;
+    std::fs::write(source.join("rust-toolchain.toml"), "[toolchain]\n")?;
+    let project = root.path().join("project");
+    for stack in ["access", "bootstrap", "base", "env"] {
+        std::fs::create_dir_all(project.join("infra").join(stack))?;
+    }
+    let report = root.path().join("verify-report.html");
+    let output = Command::new(BINARY)
+        .args([
+            format!("--project={}", project.display()),
+            format!("--terraform={}", terraform.display()),
+            "verify".to_owned(),
+            format!("--source={}", source.display()),
+            format!("--report={}", report.display()),
+            "--plan".to_owned(),
+        ])
+        .env_clear()
+        .env("PATH", &bin)
+        .output()?;
+    let document: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(document.get("ok"), Some(&Value::from(true)));
+    assert_eq!(document.get("command"), Some(&Value::from("verify")));
+    assert_eq!(
+        document.pointer("/result/aws_sdk_called"),
+        Some(&Value::from(false))
+    );
+    assert_eq!(
+        document.pointer("/result/terraform_apply"),
+        Some(&Value::from("not_run"))
+    );
+    assert_eq!(
+        document.pointer("/result/plan_invoked"),
+        Some(&Value::from(true))
+    );
+    assert_eq!(
+        document.pointer("/result/status"),
+        Some(&Value::from("local_checks_passed"))
+    );
+    let calls = std::fs::read_to_string(project.join("calls.log"))?;
+    assert!(calls.lines().all(|line| !line.contains("apply")));
+    assert!(calls.contains("plan -input=false -lock=false -refresh=false -no-color"));
+    let html = std::fs::read_to_string(&report)?;
+    assert!(html.contains("Verified locally"));
+    assert!(html.contains("Not verified"));
+    assert!(html.contains("v0.1.0"));
+    Ok(())
+}

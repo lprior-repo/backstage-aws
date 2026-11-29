@@ -9,6 +9,8 @@ pub(crate) enum Error {
     PreconditionFailed(String),
     #[error("setup requires the next action in error.details")]
     SetupBlocked(Box<crate::onboarding::model::Report>),
+    #[error("local verification failed; see error.details and the HTML report")]
+    VerifyFailed(Box<crate::verify::Report>),
     #[error("{tool}: {detail}")]
     ToolFailed { tool: String, detail: String },
     #[error("{service} {operation}: {detail}")]
@@ -94,7 +96,7 @@ impl Error {
             Self::ApprovalRequired(_) => "APPROVAL_REQUIRED",
             Self::PreconditionFailed(_) => "PRECONDITION_FAILED",
             Self::SetupBlocked(_) => "SETUP_BLOCKED",
-            Self::ToolFailed { .. } => "TOOL_FAILED",
+            Self::VerifyFailed(_) | Self::ToolFailed { .. } => "TOOL_FAILED",
             Self::AwsFailed { .. } => "AWS_FAILED",
             Self::GithubFailed(_) => "GITHUB_FAILED",
             Self::StateFailed(_) => "STATE_FAILED",

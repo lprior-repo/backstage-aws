@@ -18,6 +18,7 @@ mod release_check;
 pub mod settings;
 pub mod template;
 pub mod terraform;
+mod verify;
 use crate::{
     cli::{Cli, command_name},
     ctx::{Ctx, print_failure, print_success},
@@ -65,6 +66,10 @@ fn output_failure(command: &str, error: &Error) -> ExitCode {
 async fn run(cli: Cli) -> Result<serde_json::Value> {
     if let cli::Command::Setup(args) = &cli.command {
         return onboarding::run(&cli.settings, args).await;
+    }
+    if let cli::Command::Verify(args) = &cli.command {
+        // Offline report: no deployment settings, AWS SDK client, or credentials.
+        return verify::run(&cli.settings, args).await;
     }
     if let cli::Command::Check {
         app,

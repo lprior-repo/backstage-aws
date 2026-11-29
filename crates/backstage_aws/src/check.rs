@@ -8,7 +8,7 @@ use crate::{
 use serde::Serialize;
 use std::{ffi::OsStr, path::Path, time::Duration};
 
-const STEPS: [(&str, &[&str]); 4] = [
+pub(crate) const TERRAFORM_STEPS: [(&str, &[&str]); 4] = [
     ("fmt", &["fmt", "-check", "-recursive"]),
     (
         "init",
@@ -22,13 +22,15 @@ const STEPS: [(&str, &[&str]); 4] = [
     ("validate", &["validate", "-no-color"]),
     ("test", &["test", "-no-color"]),
 ];
-const APP_STEPS: [(&str, &[&str]); 4] = [
+pub(crate) const APP_STEPS: [(&str, &[&str]); 4] = [
     ("install", &["yarn", "install", "--immutable"]),
     ("typecheck", &["yarn", "tsc"]),
     ("test", &["yarn", "test", "--watch=false", "--runInBand"]),
     ("build:backend", &["yarn", "build:backend"]),
 ];
-const NODE_OPTIONS: &str = "--no-node-snapshot --max-old-space-size=4096";
+pub(crate) const NODE_OPTIONS: &str = "--no-node-snapshot --max-old-space-size=4096";
+const TERRAFORM_LIMIT: Duration = Duration::from_mins(15);
+const APP_LIMIT: Duration = Duration::from_mins(45);
 
 #[derive(Serialize)]
 pub(crate) struct CheckResult {
@@ -84,17 +86,11 @@ pub(crate) async fn check(
                     dir.display()
                 )));
             }
-            for (step, args) in STEPS {
+            for (step, args) in TERRAFORM_STEPS {
                 let name = format!("{stack}.{step}");
-                process::run(
-                    terraform.as_os_str(),
-                    args,
-                    &dir,
-                    None,
-                    Duration::from_mins(15),
-                )
-                .await
-                .map_err(|error| Error::tool_failed("terraform", format!("{name}: {error}")))?;
+                run_terraform_step(terraform, &dir, args)
+                    .await
+                    .map_err(|error| Error::tool_failed("terraform", format!("{name}: {error}")))?;
                 passed.push(name);
             }
         }
@@ -126,19 +122,28 @@ async fn check_app(project: &Path, corepack: &OsStr, passed: &mut Vec<String>) -
     }
     for (step, args) in APP_STEPS {
         let name = format!("app.{step}");
-        process::run_with_env(
-            corepack,
-            args,
-            &app_dir,
-            None,
-            Duration::from_mins(45),
-            &[("NODE_OPTIONS", NODE_OPTIONS)],
-        )
-        .await
-        .map_err(|error| Error::tool_failed("application", format!("{name}: {error}")))?;
+        run_app_step(corepack, &app_dir, args)
+            .await
+            .map_err(|error| Error::tool_failed("application", format!("{name}: {error}")))?;
         passed.push(name);
     }
     Ok(())
+}
+
+pub(crate) async fn run_terraform_step(terraform: &Path, dir: &Path, args: &[&str]) -> Result<()> {
+    process::run(terraform.as_os_str(), args, dir, None, TERRAFORM_LIMIT).await
+}
+
+pub(crate) async fn run_app_step(corepack: &OsStr, app_dir: &Path, args: &[&str]) -> Result<()> {
+    process::run_with_env(
+        corepack,
+        args,
+        app_dir,
+        None,
+        APP_LIMIT,
+        &[("NODE_OPTIONS", NODE_OPTIONS)],
+    )
+    .await
 }
 
 #[cfg(test)]
