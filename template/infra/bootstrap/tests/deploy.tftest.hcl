@@ -92,6 +92,13 @@ run "preview_role_trusts_the_repository_and_nothing_wider" {
     error_message = "The GitHub deploy role must attach the exact account and project workload permissions boundary."
   }
   assert {
+    condition = contains(one([
+      for statement in jsondecode(aws_iam_policy.workload_boundary.policy).Statement : statement.Resource
+      if try(statement.Sid, "") == "NamedWorkloadCapabilities"
+    ]), "arn:aws:logs:us-east-1:123456789012:log-group:/backstage/backstage/*:log-stream:*")
+    error_message = "The workload boundary must allow this project's log streams, or Fargate cannot create them."
+  }
+  assert {
     condition = one([
       for statement in jsondecode(aws_iam_role_policy.github_deploy[0].policy).Statement : statement
       if contains(flatten([statement.Action]), "ecs:RunTask")

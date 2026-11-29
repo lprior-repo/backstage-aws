@@ -1,3 +1,5 @@
+# Log-group ARNs and log-stream ARNs are different IAM resources. CreateLogStream
+# and PutLogEvents are authorized against the stream, so the boundary lists both.
 resource "aws_iam_policy" "workload_boundary" {
   name        = "${var.name}-workload-boundary"
   description = "Owner-controlled workload boundary for ${var.name}; never editable by the provisioner."

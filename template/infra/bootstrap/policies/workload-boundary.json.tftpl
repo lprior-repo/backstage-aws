@@ -44,6 +44,7 @@
       "Resource": [
         ${jsonencode("arn:${partition}:ecr:${region}:${account_id}:repository/${name}/portal")},
         ${jsonencode("arn:${partition}:logs:${region}:${account_id}:log-group:/backstage/${name}/*")},
+        ${jsonencode("arn:${partition}:logs:${region}:${account_id}:log-group:/backstage/${name}/*:log-stream:*")},
         ${jsonencode("arn:${partition}:ecs:${region}:${account_id}:service/${name}-cluster/${name}-*")},
         ${jsonencode("arn:${partition}:ecs:${region}:${account_id}:task-definition/${name}-*:*")},
         ${jsonencode("arn:${partition}:ecs:${region}:${account_id}:task/${name}-cluster/*")},
