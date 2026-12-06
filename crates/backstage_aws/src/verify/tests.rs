@@ -1,4 +1,5 @@
-use super::{CheckStatus, Options, PLAN_ARGS, ReportStatus, execute, html};
+use super::{CheckStatus, Options, PLAN_ARGS, ReportStatus, RuntimeMode, execute, html};
+use crate::container::ContainerEngine;
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -55,9 +56,14 @@ fn options(
         cargo: cargo.to_path_buf(),
         corepack: PathBuf::from("corepack"),
         report_path: root.join("verify-report.html"),
-        runtime,
+        runtime: if runtime {
+            RuntimeMode::Explicit
+        } else {
+            RuntimeMode::Off
+        },
         postgres_bin: None,
         plan,
+        container_engine: ContainerEngine::Docker,
     }
 }
 
@@ -67,6 +73,48 @@ fn status_of<'a>(report: &'a super::Report, id: &str) -> Option<&'a super::Check
         .iter()
         .chain(report.not_verified.iter())
         .find(|check| check.id == id)
+}
+
+#[tokio::test]
+async fn a_release_sized_executable_is_smoke_checked_and_an_oversized_one_is_not() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let program = root.path().join("stand-in");
+    fs::write(
+        &program,
+        "#!/bin/sh\ncase \"$1\" in\n  --version) printf '%s\\n' 'backstage-aws 0.1.0';;\n  --help) printf '%s\\n' 'Usage: backstage-aws';;\n  *) printf '%s\\n' '{\"ok\":false,\"command\":\"unknown\",\"error\":{\"code\":\"INVALID_INPUT\",\"message\":\"no\",\"retryable\":false}}'; exit 2;;\nesac\n",
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let mut verified = Vec::new();
+    let mut skipped = Vec::new();
+    super::record_release_smoke(&program, &mut verified, &mut skipped).await?;
+    assert!(skipped.is_empty());
+    assert!(verified.iter().all(|check| {
+        check.status == CheckStatus::Passed && check.detail.contains("attestation was not verified")
+    }));
+    assert_eq!(
+        verified
+            .iter()
+            .map(|check| check.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "release-archive.version",
+            "release-archive.help",
+            "release-archive.invalid-command",
+        ]
+    );
+
+    let oversized = root.path().join("huge");
+    let file = fs::File::create(&oversized)?;
+    file.set_len(crate::release_check::MAX_BINARY_BYTES.saturating_add(1))?;
+    drop(file);
+    let mut verified = Vec::new();
+    let mut skipped = Vec::new();
+    super::record_release_smoke(&oversized, &mut verified, &mut skipped).await?;
+    assert!(verified.is_empty());
+    let skipped = skipped.first().ok_or("missing oversized result")?;
+    assert_eq!(skipped.status, CheckStatus::NotChecked);
+    assert!(skipped.detail.contains("release-archive limit"));
+    Ok(())
 }
 
 #[test]
@@ -142,6 +190,26 @@ async fn a_generated_project_reports_local_passes_and_live_gaps() -> TestResult 
     assert_eq!(
         status_of(&report, "env.test").map(|check| check.status),
         Some(CheckStatus::Passed)
+    );
+    assert_eq!(
+        status_of(&report, "git.version").map(|check| check.status),
+        Some(CheckStatus::Passed)
+    );
+    assert_eq!(
+        status_of(&report, "release.archive").map(|check| check.status),
+        Some(CheckStatus::NotChecked)
+    );
+    assert!(
+        report
+            .verified_locally
+            .iter()
+            .all(|check| { matches!(check.status, CheckStatus::Passed | CheckStatus::Failed) })
+    );
+    assert!(
+        report
+            .not_verified
+            .iter()
+            .all(|check| check.status == CheckStatus::NotChecked)
     );
     for id in [
         "aws_account",
@@ -278,6 +346,11 @@ async fn the_source_checkout_uses_example_settings_and_removes_the_project() -> 
         status_of(&report, "bootstrap.validate").map(|check| check.status),
         Some(CheckStatus::Passed)
     );
+    assert_eq!(
+        status_of(&report, "plugin.list").map(|check| check.status),
+        Some(CheckStatus::Passed)
+    );
+    assert_eq!(report.status, ReportStatus::LocalChecksPassed);
     assert!(
         report
             .verified_locally
