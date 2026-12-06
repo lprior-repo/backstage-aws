@@ -30,7 +30,7 @@ Confirm the CLI and Terraform path on this machine before any AWS command. From 
 cargo run --locked --bin backstage-aws -- verify --report verify-report.html
 ```
 
-Open `verify-report.html`. The page lists checks that ran separately from items that were not checked. Add the offline application rehearsal with:
+Open `verify-report.html`. Rows under Verified locally are commands that ran. When this checkout's generated app is present and Node 24.22.1 plus PostgreSQL 16 are on PATH, that includes the offline application rehearsal. Force the rehearsal, and fail if those tools are missing, with:
 
 ```sh
 cargo run --locked --bin backstage-aws -- verify --runtime --postgres-bin /usr/lib/postgresql/16/bin --report verify-report.html

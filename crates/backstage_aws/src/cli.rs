@@ -61,7 +61,7 @@ pub(crate) enum Command {
     },
     #[command(
         about = "Write a local HTML report of offline Cargo and Terraform checks. Does not call AWS or apply.",
-        long_about = "Writes verify-report.html (or --report) and one JSON document. From the CLI source checkout it runs cargo fmt, cargo check, cargo clippy, and cargo test. It then runs Terraform 1.17.2 fmt, init -backend=false, validate, and test on the generated access, bootstrap, base, and env stacks. --runtime adds the offline application rehearsal. --plan runs terraform plan without writing a plan file; it never runs terraform apply and is not a deploy. No AWS SDK call is made. A passing report is not a live account, the attested v0.1.0 release, GitHub OIDC, Route 53, or up --approve."
+        long_about = "Writes verify-report.html (or --report) and one JSON document. From the CLI source checkout it runs cargo fmt, cargo check, cargo clippy, and cargo test, then Terraform 1.17.2 fmt, init -backend=false, validate, and test on the generated access, bootstrap, base, and env stacks. It smoke-checks a tar of this executable when the binary is release-sized, without checking GitHub attestation, and reads the plugin catalog when the project has an app. When that app is present and Node 24.22.1 plus PostgreSQL 16 are on PATH, it runs the offline application rehearsal; --runtime forces that rehearsal. --plan runs terraform plan without writing a plan file. The generated stacks call AWS, so a plan is not an offline result and CI does not pass --plan. It never runs terraform apply. No AWS SDK call is made. A passing report is not a live account, the attested v0.1.0 release, GitHub OIDC, Route 53, or up --approve."
     )]
     Verify(crate::verify::VerifyArgs),
     #[command(

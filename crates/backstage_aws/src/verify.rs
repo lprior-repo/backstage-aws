@@ -13,13 +13,15 @@ use crate::{
     template, terraform,
 };
 use clap::Args;
+use flate2::{Compression, write::GzEncoder};
 use serde::Serialize;
 use std::{
-    fs,
+    fs::{self, File},
     future::Future,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use tar::Builder;
 
 const PLAN_ARGS: &[&str] = &[
     "plan",
@@ -65,7 +67,9 @@ pub struct VerifyArgs {
     /// HTML file to write. Default: `verify-report.html` in the current directory.
     #[arg(long, default_value = "verify-report.html")]
     pub report: PathBuf,
-    /// Also run the offline application build and PostgreSQL 16 rehearsal.
+    /// Force the offline application build and PostgreSQL 16 rehearsal.
+    /// Without this flag the rehearsal still runs when the project has an app
+    /// and Node 24.22.1 plus PostgreSQL 16 are on PATH.
     #[arg(long)]
     pub runtime: bool,
     /// Directory containing PostgreSQL 16 tools, instead of searching PATH.
@@ -79,6 +83,16 @@ pub struct VerifyArgs {
     pub source: Option<PathBuf>,
 }
 
+enum RuntimeMode {
+    /// `--runtime`: missing Node or PostgreSQL 16 fails the report.
+    Explicit,
+    /// Default: rehearse when the project has an app and the tools are present.
+    IfAppAndTools,
+    /// Unit tests that are not exercising the rehearsal.
+    #[cfg(test)]
+    Off,
+}
+
 struct Options {
     project: PathBuf,
     invocation_dir: PathBuf,
@@ -87,9 +101,10 @@ struct Options {
     cargo: PathBuf,
     corepack: PathBuf,
     report_path: PathBuf,
-    runtime: bool,
+    runtime: RuntimeMode,
     postgres_bin: Option<PathBuf>,
     plan: bool,
+    container_engine: ContainerEngine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -139,9 +154,14 @@ pub async fn run(settings: &Settings, args: &VerifyArgs) -> Result<serde_json::V
         cargo: PathBuf::from("cargo"),
         corepack: PathBuf::from("corepack"),
         report_path: args.report.clone(),
-        runtime: args.runtime,
+        runtime: if args.runtime {
+            RuntimeMode::Explicit
+        } else {
+            RuntimeMode::IfAppAndTools
+        },
         postgres_bin: args.postgres_bin.clone(),
         plan: args.plan,
+        container_engine: settings.container_engine,
     })
     .await?;
     if report.status == ReportStatus::LocalChecksFailed {
@@ -174,6 +194,7 @@ async fn execute(options: &Options) -> Result<Report> {
         status: CheckStatus::Passed,
         detail: project_detail(rendered.is_some(), &project),
     });
+    local_tools(options, &mut verified, &mut skipped).await?;
     cargo_checks(options, source.as_deref(), &mut verified, &mut skipped).await?;
     let version_ok = terraform_version(options, &mut verified).await?;
     let plan_ran = if version_ok {
@@ -191,6 +212,8 @@ async fn execute(options: &Options) -> Result<Report> {
         }
         false
     };
+    release_archive_check(&mut verified, &mut skipped).await?;
+    plugin_catalog(&project, &mut verified, &mut skipped);
     runtime_checks(options, &project, &mut verified, &mut skipped).await?;
     drop(rendered);
     skipped.extend(live_blockers(options.plan));
@@ -438,28 +461,245 @@ fn skip_stacks(skipped: &mut Vec<Check>, reason: &str) {
     }
 }
 
+async fn local_tools(
+    options: &Options,
+    verified: &mut Vec<Check>,
+    skipped: &mut Vec<Check>,
+) -> Result<()> {
+    record_optional_tool(
+        "git.version",
+        "git",
+        &["--version"],
+        "git was not on PATH. doctor requires it before up.",
+        verified,
+        skipped,
+    )
+    .await?;
+    let program = options.container_engine.program();
+    let (commands, missing): (&[&[&str]], &str) = match options.container_engine {
+        ContainerEngine::Docker => (
+            &[
+                &["buildx", "version"],
+                &["info", "--format", "{{.ServerVersion}}"],
+            ],
+            "docker was not on PATH. The first up builds the image locally, and doctor requires Docker Buildx.",
+        ),
+        ContainerEngine::Podman => (
+            &[&["info"]],
+            "podman was not on PATH. The first up builds the image locally when --container-engine podman is selected.",
+        ),
+    };
+    if !command_on_path(program) {
+        skipped.push(not_checked("container.engine", missing));
+        return Ok(());
+    }
+    for argv in commands {
+        let command = command_line(program, argv);
+        let owned = argv.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let program_owned = program.to_owned();
+        let check = run_check("container.engine", &command, async move {
+            let refs = owned.iter().map(String::as_str).collect::<Vec<_>>();
+            crate::process::run(
+                program_owned.as_ref(),
+                &refs,
+                Path::new("."),
+                None,
+                Duration::from_secs(20),
+            )
+            .await
+        })
+        .await?;
+        if check.status == CheckStatus::Failed {
+            verified.push(check);
+            return Ok(());
+        }
+    }
+    verified.push(passed(
+        "container.engine",
+        &format!("{program} is available for the local image build"),
+    ));
+    Ok(())
+}
+
+fn command_on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|directory| directory.join(name).is_file())
+    })
+}
+
+async fn record_optional_tool(
+    id: &str,
+    program: &str,
+    args: &[&str],
+    missing: &str,
+    verified: &mut Vec<Check>,
+    skipped: &mut Vec<Check>,
+) -> Result<()> {
+    if !command_on_path(program) {
+        skipped.push(not_checked(id, missing));
+        return Ok(());
+    }
+    let command = command_line(program, args);
+    let program = program.to_owned();
+    let owned = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    verified.push(
+        run_check(id, &command, async move {
+            let refs = owned.iter().map(String::as_str).collect::<Vec<_>>();
+            crate::process::run(
+                program.as_ref(),
+                &refs,
+                Path::new("."),
+                None,
+                Duration::from_secs(20),
+            )
+            .await
+        })
+        .await?,
+    );
+    Ok(())
+}
+
+async fn release_archive_check(verified: &mut Vec<Check>, skipped: &mut Vec<Check>) -> Result<()> {
+    let Some(executable) = running_cli() else {
+        skipped.push(not_checked(
+            "release.archive",
+            "not run from the backstage-aws executable. The release workflow smoke-checks that archive; this does not verify a GitHub attestation or publish a release.",
+        ));
+        return Ok(());
+    };
+    record_release_smoke(&executable, verified, skipped).await
+}
+
+async fn record_release_smoke(
+    executable: &Path,
+    verified: &mut Vec<Check>,
+    skipped: &mut Vec<Check>,
+) -> Result<()> {
+    let length = fs::metadata(executable)
+        .map_err(|error| Error::state_failed(error.to_string()))?
+        .len();
+    if length > crate::release_check::MAX_BINARY_BYTES {
+        skipped.push(not_checked(
+            "release.archive",
+            "not run. This executable is larger than the release-archive limit. CI smoke-checks the stripped release binary. GitHub attestation was not verified.",
+        ));
+        return Ok(());
+    }
+    let staged = archive_executable(executable)?;
+    let archive = staged.path().join("release.tar.gz");
+    let detail = format!(
+        "smoke-checked a tar of {}; GitHub attestation was not verified and no release was published",
+        executable.display()
+    );
+    match crate::release_check::check(&archive).await {
+        Ok(names) => {
+            for name in names {
+                verified.push(passed(&name, &detail));
+            }
+        }
+        Err(error) => verified.push(failed("release.archive", &format!("{detail}: {error}"))),
+    }
+    Ok(())
+}
+
+fn running_cli() -> Option<PathBuf> {
+    let path = std::env::current_exe().ok()?;
+    let name = path.file_name()?.to_str()?;
+    if name == "backstage-aws" || name == "backstage-aws.exe" {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn archive_executable(executable: &Path) -> Result<tempfile::TempDir> {
+    let directory = tempfile::tempdir().map_err(|error| Error::state_failed(error.to_string()))?;
+    let staged = directory.path().join("backstage-aws");
+    fs::copy(executable, &staged).map_err(|error| Error::state_failed(error.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+            .map_err(|error| Error::state_failed(error.to_string()))?;
+    }
+    let archive = File::create(directory.path().join("release.tar.gz"))
+        .map_err(|error| Error::state_failed(error.to_string()))?;
+    let encoder = GzEncoder::new(archive, Compression::default());
+    let mut builder = Builder::new(encoder);
+    builder
+        .append_path_with_name(&staged, "backstage-aws")
+        .map_err(|error| Error::state_failed(error.to_string()))?;
+    builder
+        .into_inner()
+        .and_then(GzEncoder::finish)
+        .map_err(|error| Error::state_failed(error.to_string()))?;
+    Ok(directory)
+}
+
+fn plugin_catalog(project: &Path, verified: &mut Vec<Check>, skipped: &mut Vec<Check>) {
+    if !project.join("app/package.json").is_file() {
+        skipped.push(not_checked(
+            "plugin.list",
+            "not run. The project has no app/package.json, so the offline plugin catalog was not read.",
+        ));
+        return;
+    }
+    match crate::plugin::list(project) {
+        Ok(value) => {
+            let count = value
+                .pointer("/plugins")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len);
+            verified.push(passed(
+                "plugin.list",
+                &format!("read {count} catalog plugins from the local app; nothing was deployed"),
+            ));
+        }
+        Err(error) => verified.push(failed("plugin.list", &error.to_string())),
+    }
+}
+
+fn skip_rehearsal(skipped: &mut Vec<Check>, reason: &str) {
+    for (step, _) in APP_STEPS {
+        skipped.push(not_checked(&format!("app.{step}"), reason));
+    }
+    skipped.push(not_checked("local.runtime", reason));
+}
+
 async fn runtime_checks(
     options: &Options,
     project: &Path,
     verified: &mut Vec<Check>,
     skipped: &mut Vec<Check>,
 ) -> Result<()> {
-    if !options.runtime {
-        for (step, args) in APP_STEPS {
-            skipped.push(not_checked(
-                &format!("app.{step}"),
-                &format!(
-                    "not run. Pass --runtime to run {}. {}",
-                    command_line("corepack", args),
-                    "This rehearses the offline application check and does not call AWS."
-                ),
-            ));
+    match options.runtime {
+        RuntimeMode::IfAppAndTools => {
+            if !project.join("app/package.json").is_file() {
+                skip_rehearsal(
+                    skipped,
+                    "not run. The project has no app/package.json. Pass --runtime to force the offline rehearsal.",
+                );
+                return Ok(());
+            }
+            if let Err(error) = crate::local_check::discover_tools(None) {
+                skip_rehearsal(
+                    skipped,
+                    &format!(
+                        "not run. {error} Pass --runtime after installing Node 24.22.1 and PostgreSQL 16 to make a missing tool a failure."
+                    ),
+                );
+                return Ok(());
+            }
         }
-        skipped.push(not_checked(
-            "local.runtime",
-            "not run. Pass --runtime to rehearse PostgreSQL 16 backup/restore and the built app offline. This is not RDS recovery.",
-        ));
-        return Ok(());
+        RuntimeMode::Explicit => {}
+        #[cfg(test)]
+        RuntimeMode::Off => {
+            skip_rehearsal(
+                skipped,
+                "not run. This invocation did not request the offline application rehearsal.",
+            );
+            return Ok(());
+        }
     }
     let mut app_passed = true;
     for (step, args) in APP_STEPS {
@@ -486,14 +726,17 @@ async fn runtime_checks(
     }
     let project = project.to_path_buf();
     let postgres_bin = options.postgres_bin.clone();
-    verified.push(
-        run_check("local.runtime", "check --runtime", async move {
-            crate::local_check::run(&project, postgres_bin.as_deref())
-                .await
-                .map(drop)
-        })
-        .await?,
-    );
+    match crate::local_check::run(&project, postgres_bin.as_deref()).await {
+        Ok(names) => {
+            for name in names {
+                verified.push(passed(
+                    &name,
+                    "offline PostgreSQL 16 and Backstage rehearsal; this is not RDS or a live deploy",
+                ));
+            }
+        }
+        Err(error) => verified.push(failed("local.runtime", &error.to_string())),
+    }
     Ok(())
 }
 
@@ -524,7 +767,7 @@ fn live_blockers(plan_invoked: bool) -> Vec<Check> {
     if !plan_invoked {
         blockers.push(not_checked(
             "terraform.plan",
-            "terraform plan was not run. Pass --plan to opt in. Plan does not write a plan file, does not apply, and is not a deploy. It may use ambient AWS credentials if you pass the flag.",
+            "not run. The generated AWS provider sets allowed_account_ids and the env stack reads remote state, so terraform plan calls AWS. Pass --plan only for that read. It writes no plan file and does not apply. CI does not pass --plan.",
         ));
     }
     blockers
