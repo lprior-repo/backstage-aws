@@ -3,8 +3,8 @@ variable "name" {
   default     = "portal"
   description = "Project prefix shared with bootstrap and base."
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,17}$", var.name))
-    error_message = "Use a 2-18 character lowercase project prefix."
+    condition     = can(regex("^[a-z][a-z0-9-]{1,19}$", var.name))
+    error_message = "Use a 2-20 character lowercase project prefix."
   }
 }
 
@@ -46,12 +46,32 @@ variable "identity_center_instance_arn" {
   }
 }
 
+variable "identity_center_account_id" {
+  type        = string
+  default     = null
+  description = "Optional 12-digit AWS account ID hosting IAM Identity Center (defaults to aws_account_id for single-account setups; set to the management or delegated admin account in AWS Organizations)."
+  validation {
+    condition     = var.identity_center_account_id == null || can(regex("^[0-9]{12}$", var.identity_center_account_id))
+    error_message = "Supply a 12-digit AWS account ID or leave null."
+  }
+}
+
 variable "principal_id" {
   type        = string
-  description = "Existing Identity Center user ID, not a group ID."
+  description = "Existing Identity Center user or group ID."
   validation {
     condition     = can(regex("^[a-f0-9-]{16,64}$", var.principal_id))
-    error_message = "Supply an existing Identity Center user ID."
+    error_message = "Supply an existing Identity Center user or group ID."
+  }
+}
+
+variable "principal_type" {
+  type        = string
+  default     = "USER"
+  description = "Identity Center principal type (`USER` or `GROUP`; `GROUP` is recommended for teams)."
+  validation {
+    condition     = contains(["USER", "GROUP"], var.principal_type)
+    error_message = "Use `USER` or `GROUP`."
   }
 }
 

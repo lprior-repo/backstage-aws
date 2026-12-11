@@ -6,6 +6,8 @@ The CLI returns one JSON document and a nonzero exit on failure. Progress and ra
 
 Bootstrap starts with `infra/bootstrap/terraform.tfstate` and migrates it to the encrypted S3 bucket `<name>-<account>-<region>-tfstate`. Preserve local state after a partial bootstrap; retry with the same account/settings. It refuses local state for another account. Never delete state to bypass an error.
 
+The workload boundary `<name>-workload-boundary` moved from bootstrap to `infra/access`. Accounts that ran the old bootstrap still hold `aws_iam_policy.workload_boundary` in bootstrap state: run `terraform -chdir=infra/access init && terraform -chdir=infra/access import 'aws_iam_policy.workload_boundary' <name>-workload-boundary` once so the live policy joins access state, then rerun bootstrap; its `removed` block forgets the stale entry without destroying the policy. Fresh accounts skip the import: the first access apply creates the policy.
+
 Never clear a lock while another writer might still be active. After confirming no local or CI process is using that exact state, an operator can remove its `<state-key>.tflock` object and retry. Prefer a reviewed recovery operation; do not automate lock deletion on failure.
 
 ## Namespace removal

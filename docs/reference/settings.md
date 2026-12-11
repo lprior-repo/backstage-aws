@@ -1,6 +1,6 @@
 # Settings
 
-Flags override corresponding `BACKSTAGE_AWS_*` variables. Options are global (before or after subcommands); whitespace-only optional strings are unset. Empty ingress-CIDR and plugin-secret list entries are ignored; whitespace-only entries are validated. The CLI never loads `.env`; generated workflows load `environments/<environment>.env`. `check` needs no deployment settings.
+Flags override corresponding `BACKSTAGE_AWS_*` variables. Options are global (before or after subcommands); whitespace-only optional strings are unset. Empty ingress-CIDR and plugin-secret list entries are ignored; whitespace-only entries are validated. The CLI safely loads `BACKSTAGE_AWS_*` defaults from the project's `environments/<environment>.env` when present, without executing shell code and without overwriting flags or already-set variables; generated workflows load the same file. `check` needs no deployment settings.
 
 ## Required
 
@@ -37,6 +37,8 @@ HTTP-only tasks disable only CSP's `upgrade-insecure-requests` directive so brow
 | `--spot BOOL` | `BACKSTAGE_AWS_SPOT` | `true` outside production; `false` in production | Fargate Spot. |
 | `--monthly-budget-usd USD` | `BACKSTAGE_AWS_MONTHLY_BUDGET_USD` | `100` | Integer 1–100000; no budget is created without `--budget-email`. |
 | `--account-baseline BOOL` | `BACKSTAGE_AWS_ACCOUNT_BASELINE` | `true` | Bootstrap CloudTrail, password policy, S3 public-access block. |
+| — (access stack) | `BACKSTAGE_AWS_IDENTITY_CENTER_ACCOUNT_ID` | workload account ID | Access stack only, not a CLI setting: the Identity Center account hosting the instance (`TF_VAR_identity_center_account_id`). Defaults to the workload account; set the management or delegated-administrator account in Organizations. |
+| — (access stack) | `BACKSTAGE_AWS_IDENTITY_CENTER_REGION` | `us-east-1` | Access stack only: set only when the Identity Center instance is in another region (`TF_VAR_identity_center_region`). |
 | `--nat-gateways N` | `BACKSTAGE_AWS_NAT_GATEWAYS` | `0` | 0–2 managed gateways. Zero uses public task IPs unless fck-nat is enabled. |
 | `--fck-nat BOOL` | `BACKSTAGE_AWS_FCK_NAT` | `false` | One shared NAT instance; private app/admin IPs. Requires zero managed gateways. |
 | `--fck-nat-ami-id ID` | `BACKSTAGE_AWS_FCK_NAT_AMI_ID` | discovered | Optional pin matching `ami-` plus 8 or 17 lowercase hex digits; only with fck-nat. Terraform filters for the official publisher and 1.4.0 arm64 release. |
@@ -60,6 +62,6 @@ Plugin-secret `name` must match `[a-z][a-z0-9_-]{0,40}`; `ENV_VAR` must match `[
 | `GITHUB_TOKEN` or `GH_TOKEN` | GitHub API; preview workflow grants `pull-requests: write`. |
 | `BACKSTAGE_AWS_OAUTH_CLIENT_ID`, `BACKSTAGE_AWS_OAUTH_CLIENT_SECRET` | `secrets set-identity` only when `--file` is omitted. Prefer file/secret manager; never pass values on CLI. |
 
-`init` and `bootstrap` both write `environments/<environment>.env`, including the derived `BACKSTAGE_AWS_DEPLOY_ROLE_ARN`; `bootstrap` creates that role. This is ordinary repository config, not a GitHub deployment Environment. The CI deploy role uses OIDC; it does not read secret values. Identity and plugin values remain in Secrets Manager, accessed at runtime by application/task roles.
+`init` and `bootstrap` both write `environments/<environment>.env`, including the derived `BACKSTAGE_AWS_DEPLOY_ROLE_ARN`; `bootstrap` creates that role. The file is ordinary repository config; the role's trust binds the repository and the bootstrap-time environment (`repo:<owner>/<repo>:environment:<environment>`), and the generated workflows run in the matching `preview`/`production` GitHub Environment. The CI deploy role uses OIDC; it does not read secret values. Identity and plugin values remain in Secrets Manager, accessed at runtime by application/task roles.
 
 Defaults: no NAT, one shared `db.t4g.micro` RDS database with 20 GB initial gp3 storage (auto-scaling up to 100 GB), one 1-vCPU/2-GB task per environment, Spot outside production. Budget `$100` is an alert threshold, not a spending cap. Actual cost and live AWS/GitHub behavior are unverified.

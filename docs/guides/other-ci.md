@@ -6,7 +6,7 @@ Every successful `backstage-aws` command exits 0 and prints one JSON document. E
 
 ## Set up the runner
 
-1. Create provider-specific OIDC/workload-identity trust and a narrowly scoped deploy role for that CI provider. The generated GitHub role is `<name>-github-deploy`, trusts `token.actions.githubusercontent.com`, allows any ref in the configured repository for preview, and restricts production to `refs/heads/main`. Do not reuse its GitHub trust for another provider. The deploy policy does not grant secret-value reads, and generated workflows do not use GitHub Deployment Environments.
+1. Create provider-specific OIDC/workload-identity trust and a narrowly scoped deploy role for that CI provider. The generated GitHub role is `<name>-github-deploy`, trusts `token.actions.githubusercontent.com`, and its trust subject binds the repository and one GitHub Environment: `repo:<owner>/<repo>:environment:preview` for preview and `repo:<owner>/<repo>:environment:production` for production; the generated workflows run in the matching GitHub Environment. Do not reuse its GitHub trust for another provider. The deploy policy does not grant secret-value reads.
 2. Install the same CLI release version and Terraform 1.17.2 used by the project. Verify the CLI release archive with GitHub attestations before installing it; use the release version and repository embedded in the generated `setup-backstage-aws` action:
 
    ```sh

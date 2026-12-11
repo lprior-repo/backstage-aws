@@ -42,7 +42,7 @@ resource "aws_ssoadmin_account_assignment" "provisioner" {
   instance_arn       = var.identity_center_instance_arn
   permission_set_arn = aws_ssoadmin_permission_set.provisioner.arn
   principal_id       = var.principal_id
-  principal_type     = "USER"
+  principal_type     = var.principal_type
   target_id          = var.aws_account_id
   target_type        = "AWS_ACCOUNT"
 

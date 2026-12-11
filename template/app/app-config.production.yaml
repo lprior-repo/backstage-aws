@@ -21,7 +21,8 @@ backend:
     knexConfig:
       pool:
         min: 0
-        max: 5
+        # Default 5 is injected by template/infra/env/main.tf.
+        max: ${POSTGRES_POOL_MAX}
 
 catalog:
   locations:

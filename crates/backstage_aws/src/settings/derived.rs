@@ -66,6 +66,8 @@ impl ValidatedSettings {
             "fck_nat_ami_id": fck_nat_ami_id(&s.network),
             "database_instance_class": s.network.database_instance_class,
             "database_multi_az": s.network.database_multi_az,
+            "skip_final_snapshot": s.skip_final_snapshot,
+            "final_snapshot_identifier": s.final_snapshot_identifier,
             "alert_email": s.alert_email,
             "application_secrets": self.application_secrets(),
         })
@@ -82,6 +84,8 @@ impl ValidatedSettings {
             "domain_name": s.domain_name,
             "image_digest": digest,
             "desired_count": s.desired_count,
+            "cpu_architecture": s.cpu_architecture,
+            "database_pool_max": s.database_pool_max,
             "spot": self.spot(),
             "auth_mode": self.auth_mode,
             "database_name": self.database_name,
@@ -147,6 +151,10 @@ impl ValidatedSettings {
             &s.network.database_instance_class,
         );
         set("DATABASE_MULTI_AZ", &s.network.database_multi_az);
+        set("DATABASE_POOL_MAX", &s.database_pool_max);
+        set("CPU_ARCHITECTURE", &s.cpu_architecture);
+        set("SKIP_FINAL_SNAPSHOT", &s.skip_final_snapshot);
+        set("FINAL_SNAPSHOT_IDENTIFIER", &s.final_snapshot_identifier);
         set("SPOT", &self.spot());
         set("ACCOUNT_BASELINE", &s.account_baseline);
         set("MONTHLY_BUDGET_USD", &s.monthly_budget_usd);
@@ -269,6 +277,33 @@ mod tests {
         Ok(())
     }
 
+    /// The destroy-snapshot, architecture and pool settings reach the stacks
+    /// that consume them, and the settings file that replays them.
+    #[test]
+    fn snapshot_and_architecture_settings_reach_the_stacks_that_consume_them() -> Result<()> {
+        let mut source = Settings::sample(PathBuf::from("."));
+        source.skip_final_snapshot = true;
+        source.final_snapshot_identifier = "portal-final-2026".into();
+        source.cpu_architecture = "ARM64".into();
+        source.database_pool_max = 20;
+        let validated = source.validate()?;
+        let base = validated.base_tfvars();
+        assert_eq!(base.get("skip_final_snapshot"), Some(&Value::from(true)));
+        assert_eq!(
+            base.get("final_snapshot_identifier"),
+            Some(&Value::from("portal-final-2026"))
+        );
+        let env = validated.env_tfvars("sha256:abc");
+        assert_eq!(env.get("cpu_architecture"), Some(&Value::from("ARM64")));
+        assert_eq!(env.get("database_pool_max"), Some(&Value::from(20)));
+        let file = validated.settings_file();
+        assert!(file.contains("BACKSTAGE_AWS_SKIP_FINAL_SNAPSHOT='true'"));
+        assert!(file.contains("BACKSTAGE_AWS_FINAL_SNAPSHOT_IDENTIFIER='portal-final-2026'"));
+        assert!(file.contains("BACKSTAGE_AWS_CPU_ARCHITECTURE='ARM64'"));
+        assert!(file.contains("BACKSTAGE_AWS_DATABASE_POOL_MAX='20'"));
+        Ok(())
+    }
+
     #[test]
     fn a_preview_namespace_derives_its_database_hostname_and_state_key() -> Result<()> {
         let settings = Settings::sample(PathBuf::from(".")).validate()?;
@@ -332,6 +367,10 @@ mod tests {
         settings.alert_email = Some("o'hara+${HOME}@example.com".into());
         settings.network.fck_nat = true;
         settings.network.fck_nat_ami_id = Some("ami-1234567890abcdef0".into());
+        settings.database_pool_max = 20;
+        settings.cpu_architecture = "ARM64".into();
+        settings.skip_final_snapshot = true;
+        settings.final_snapshot_identifier = "portal-final".into();
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("settings.env");
         std::fs::write(&path, settings.validate()?.settings_file())?;
@@ -369,6 +408,16 @@ mod tests {
         assert_eq!(
             values.get("BACKSTAGE_AWS_ALERT_EMAIL"),
             Some(&"o'hara+${HOME}@example.com")
+        );
+        assert_eq!(values.get("BACKSTAGE_AWS_DATABASE_POOL_MAX"), Some(&"20"));
+        assert_eq!(values.get("BACKSTAGE_AWS_CPU_ARCHITECTURE"), Some(&"ARM64"));
+        assert_eq!(
+            values.get("BACKSTAGE_AWS_SKIP_FINAL_SNAPSHOT"),
+            Some(&"true")
+        );
+        assert_eq!(
+            values.get("BACKSTAGE_AWS_FINAL_SNAPSHOT_IDENTIFIER"),
+            Some(&"portal-final")
         );
         for key in ["NAMESPACE", "HOSTNAME", "PULL_REQUEST", "APPROVE"] {
             assert!(!values.contains_key(format!("BACKSTAGE_AWS_{key}").as_str()));

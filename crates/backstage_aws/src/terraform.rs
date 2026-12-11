@@ -19,6 +19,20 @@ mod stacks;
 pub(crate) use stacks::{apply, bootstrap, destroy};
 
 const VERSION: &str = "1.17.2";
+
+pub(crate) fn is_supported_version(found: &str) -> bool {
+    let mut parts = found.trim().split('.');
+    let Some(major) = parts.next().and_then(|p| p.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(minor) = parts.next().and_then(|p| p.parse::<u32>().ok()) else {
+        return false;
+    };
+    let Some(patch) = parts.next().and_then(|p| p.parse::<u32>().ok()) else {
+        return false;
+    };
+    parts.next().is_none() && major == 1 && minor == 17 && patch >= 2
+}
 const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,11 +73,11 @@ pub(crate) async fn verify_version(terraform: &Path) -> Result<()> {
     let found = serde_json::from_slice::<Value>(&stdout)
         .ok()
         .and_then(|value| Some(value.get("terraform_version")?.as_str()?.to_owned()));
-    if found.as_deref() == Some(VERSION) {
+    if found.as_deref().is_some_and(is_supported_version) {
         return Ok(());
     }
     Err(Error::precondition_failed(format!(
-        "Terraform {VERSION} is required, found {}; install it (hashicorp/setup-terraform in CI) or pass --terraform",
+        "Terraform >= {VERSION} (< 1.18.0) is required, found {}; install it (hashicorp/setup-terraform in CI) or pass --terraform",
         found
             .as_deref()
             .map_or("an unreadable version", crate::fallback::str_pass_through,)

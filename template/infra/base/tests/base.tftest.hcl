@@ -65,6 +65,13 @@ run "base_security_and_outputs" {
       arn = "arn:aws:kms:us-east-1:123456789012:key/00000000-0000-0000-0000-000000000000"
     }
   }
+  override_resource {
+    target          = aws_s3_bucket.seed
+    override_during = plan
+    values = {
+      arn = "arn:aws:s3:::backstage-123456789012-us-east-1-seed"
+    }
+  }
   variables {
     aws_account_id        = "123456789012"
     aws_region            = "us-east-1"
@@ -84,8 +91,8 @@ run "base_security_and_outputs" {
     error_message = "HTTP ingress must be exactly the allowlist."
   }
   assert {
-    condition     = toset(keys(aws_vpc_security_group_egress_rule.https)) == toset(["app", "admin"]) && toset(keys(aws_vpc_security_group_egress_rule.to_database)) == toset(["app", "admin"]) && aws_vpc_security_group_egress_rule.alb_to_app.from_port == 7007
-    error_message = "Tasks need HTTPS and database egress, and the load balancer needs egress to the application port; Terraform removes the default egress rule."
+    condition     = toset(keys(aws_vpc_security_group_egress_rule.https)) == toset(["app", "admin"]) && toset(keys(aws_vpc_security_group_egress_rule.dns_udp)) == toset(["app", "admin"]) && toset(keys(aws_vpc_security_group_egress_rule.dns_tcp)) == toset(["app", "admin"]) && toset(keys(aws_vpc_security_group_egress_rule.to_database)) == toset(["app", "admin"]) && aws_vpc_security_group_egress_rule.alb_to_app.from_port == 7007
+    error_message = "Tasks need HTTPS, VPC DNS (UDP/TCP 53), and database egress, and the load balancer needs egress to the application port; Terraform removes the default egress rule."
   }
   assert {
     condition     = aws_lb_listener.https[0].default_action[0].type == "fixed-response" && aws_lb_listener.https[0].default_action[0].fixed_response[0].status_code == "404"
@@ -144,10 +151,42 @@ run "base_security_and_outputs" {
       aws_iam_role.application_task,
       aws_iam_role.application_execution,
       aws_iam_role.db_admin_task,
-      aws_iam_role.db_admin_execution,
-      aws_iam_role.flow_logs
+      aws_iam_role.db_admin_execution
       ] : role.permissions_boundary == "arn:aws:iam::123456789012:policy/backstage-workload-boundary"
     ])
-    error_message = "Every ECS and VPC flow log role must attach the exact project workload permissions boundary."
+    error_message = "Every ECS role must attach the exact project workload permissions boundary."
+  }
+  assert {
+    condition     = aws_flow_log.main.log_destination_type == "s3" && aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway"
+    error_message = "VPC flow logs must target S3 Parquet and an S3 Gateway VPC Endpoint must be attached."
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_s3_bucket_policy.seed.policy).Statement : s
+      if s.Sid == "AWSLogDeliveryWrite"
+      ]).Principal.Service == "delivery.logs.amazonaws.com" && contains(
+      [for s in jsondecode(aws_s3_bucket_policy.seed.policy).Statement : s.Sid],
+      "AWSLogDeliveryAclCheck"
+    )
+    error_message = "The seed bucket must grant the flow-log delivery service principal PutObject and GetBucketAcl."
+  }
+  assert {
+    condition = one([
+      for s in jsondecode(aws_kms_key.app.policy).Statement : s
+      if s.Sid == "AllowLogsDeliveryToUseTheKey"
+    ]).Principal.Service == "delivery.logs.amazonaws.com"
+    error_message = "The app key must allow the flow-log delivery service to use it for SSE-KMS seed-bucket delivery."
+  }
+  # Preview and sandbox tags match no prefix rule; the catch-all keeps the
+  # repository bounded while rules 1-3 keep their exact retention counts.
+  assert {
+    condition = (
+      [for rule in jsondecode(aws_ecr_lifecycle_policy.portal.policy).rules : rule.rulePriority] == [1, 2, 3, 4] &&
+      one([for rule in jsondecode(aws_ecr_lifecycle_policy.portal.policy).rules : rule.selection.tagStatus if rule.rulePriority == 4]) == "any" &&
+      one([for rule in jsondecode(aws_ecr_lifecycle_policy.portal.policy).rules : rule.selection.countType if rule.rulePriority == 4]) == "imageCountMoreThan" &&
+      one([for rule in jsondecode(aws_ecr_lifecycle_policy.portal.policy).rules : rule.selection.countNumber if rule.rulePriority == 4]) == 50 &&
+      one([for rule in jsondecode(aws_ecr_lifecycle_policy.portal.policy).rules : rule.action.type if rule.rulePriority == 4]) == "expire"
+    )
+    error_message = "ECR policy must expire untagged images, retain the newest production and PR images, and catch-all expire everything beyond the newest 50."
   }
 }

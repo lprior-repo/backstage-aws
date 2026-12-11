@@ -1,10 +1,15 @@
 name: Setup backstage-aws
-description: Install Terraform and the backstage-aws CLI, and load one environment's settings.
+description: Install Terraform (with provider cache) and the attested backstage-aws CLI, and safely load one environment's settings without shell sourcing.
 inputs:
   environment:
     description: >-
       Optional committed settings file: `environments/<environment>.env`.
       Omit for offline validation.
+    required: false
+  env_file:
+    description: >-
+      Optional explicit path to a trusted `.env` file (for example extracted
+      from the base branch on pull requests). Overrides `environment`.
     required: false
 runs:
   using: composite
@@ -13,38 +18,81 @@ runs:
       with:
         terraform_version: 1.17.2
         terraform_wrapper: false
-    - name: Load settings
-      if: inputs.environment != ''
+    - name: Configure Terraform provider plugin cache
+      shell: bash
+      run: |
+        set -euo pipefail
+        cache_dir="${RUNNER_TEMP}/tf-plugin-cache"
+        mkdir -p "$cache_dir"
+        echo "TF_PLUGIN_CACHE_DIR=$cache_dir" >> "$GITHUB_ENV"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/tf-plugin-cache
+        key: tf-plugins-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/**/.terraform.lock.hcl') }}
+        restore-keys: |
+          tf-plugins-${{ runner.os }}-${{ runner.arch }}-
+    - name: Load settings safely (no shell execution)
+      if: inputs.env_file != '' || inputs.environment != ''
       shell: bash
       env:
         ENVIRONMENT: ${{ inputs.environment }}
+        ENV_FILE_OVERRIDE: ${{ inputs.env_file }}
       run: |
         set -euo pipefail
-        set -a
-        . "environments/$ENVIRONMENT.env"
-        set +a
-        delimiter="BACKSTAGE_AWS_$(cat /proc/sys/kernel/random/uuid)"
-        for key in "${!BACKSTAGE_AWS_@}"; do
-          printf '%s<<%s\n%s\n%s\n' "$key" "$delimiter" "${!key}" "$delimiter" >> "$GITHUB_ENV"
-        done
+        python3 - << 'PY'
+        import os, re, secrets, sys
+
+        env_file = os.environ.get("ENV_FILE_OVERRIDE") or f"environments/{os.environ['ENVIRONMENT']}.env"
+        if not os.path.isfile(env_file):
+            sys.exit(f"settings file not found: {env_file}")
+
+        key_re = re.compile(r"^(BACKSTAGE_AWS_[A-Z0-9_]+)=(.*)$")
+        delimiter = f"BACKSTAGE_AWS_{secrets.token_hex(16)}"
+        github_env = os.environ["GITHUB_ENV"]
+
+        with open(env_file, "r", encoding="utf-8") as fh, open(github_env, "a", encoding="utf-8") as out:
+            for lineno, raw in enumerate(fh, 1):
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                m = key_re.match(line)
+                if not m:
+                    sys.exit(f"rejected non-BACKSTAGE_AWS_* line {lineno} in {env_file}")
+                key, val = m.group(1), m.group(2).strip()
+                if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+                    val = val[1:-1].replace("'\\''", "'")
+                elif len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                    val = val[1:-1]
+                if "\n" in val or "\r" in val:
+                    sys.exit(f"multiline value rejected for {key}")
+                out.write(f"{key}<<{delimiter}\n{val}\n{delimiter}\n")
+        PY
     - name: Download and verify backstage-aws
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        case "$(uname -m)" in
+          x86_64|amd64) target="x86_64-unknown-linux-gnu" ;;
+          aarch64|arm64) target="aarch64-unknown-linux-gnu" ;;
+          *) echo "::error::Unsupported runner architecture: $(uname -m)"; exit 1 ;;
+        esac
+        archive="backstage-aws-${target}.tar.gz"
         directory="$(mktemp -d)"
         if ! gh release download "v__BACKSTAGE_AWS_CLI_VERSION__" \
           --repo "__BACKSTAGE_AWS_CLI_REPOSITORY__" \
-          --pattern backstage-aws-x86_64-unknown-linux-gnu.tar.gz \
+          --pattern "$archive" \
           --dir "$directory"; then
-          echo "::error::Attested CLI release v__BACKSTAGE_AWS_CLI_VERSION__ is not available from __BACKSTAGE_AWS_CLI_REPOSITORY__. Publish it by pushing that tag on the merged CLI commit. Do not install an unattested build."
+          echo "::error::Attested CLI release v__BACKSTAGE_AWS_CLI_VERSION__ ($archive) is not available from __BACKSTAGE_AWS_CLI_REPOSITORY__. Publish it by pushing that tag on the merged CLI commit. Do not install an unattested build."
           exit 1
         fi
-        gh attestation verify "$directory/backstage-aws-x86_64-unknown-linux-gnu.tar.gz" \
+        gh attestation verify "$directory/$archive" \
           --repo "__BACKSTAGE_AWS_CLI_REPOSITORY__"
-        tar -xzf "$directory/backstage-aws-x86_64-unknown-linux-gnu.tar.gz" -C "$directory"
+        tar -xzf "$directory/$archive" -C "$directory"
         chmod +x "$directory/backstage-aws"
         test "$("$directory/backstage-aws" --version)" = "backstage-aws __BACKSTAGE_AWS_CLI_VERSION__"
-        "$directory/backstage-aws" check --release-archive "$directory/backstage-aws-x86_64-unknown-linux-gnu.tar.gz"
+        "$directory/backstage-aws" check --release-archive "$directory/$archive"
         echo "$directory" >> "$GITHUB_PATH"

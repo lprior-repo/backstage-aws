@@ -25,6 +25,8 @@ impl Settings {
             spot: None,
             monthly_budget_usd: 100,
             account_baseline: true,
+            skip_final_snapshot: false,
+            final_snapshot_identifier: String::new(),
             network: NetworkSettings {
                 nat_gateways: 0,
                 fck_nat: false,
@@ -33,6 +35,8 @@ impl Settings {
                 database_multi_az: false,
             },
             desired_count: 1,
+            cpu_architecture: "X86_64".into(),
+            database_pool_max: 5,
             max_high_findings: 0,
             max_critical_findings: 0,
             plugin_secrets: vec![],
@@ -53,7 +57,7 @@ fn outcome(change: impl FnOnce(&mut Settings)) -> Result<(), &'static str> {
 
 #[test]
 fn every_invalid_setting_is_rejected_as_invalid_input() {
-    let cases: [Case; 27] = [
+    let cases: [Case; 29] = [
         ("nat gateways", |s| s.network.nat_gateways = 3),
         ("fck-nat and managed NAT conflict", |s| {
             s.network.fck_nat = true;
@@ -115,6 +119,10 @@ fn every_invalid_setting_is_rejected_as_invalid_input() {
         ("duplicate secret variable", |s| {
             s.plugin_secrets = vec!["one=TOKEN".into(), "two=TOKEN".into()];
         }),
+        ("cpu architecture", |s| {
+            s.cpu_architecture = "aarch64".into();
+        }),
+        ("database pool max", |s| s.database_pool_max = 0),
     ];
     for (label, change) in cases {
         assert_eq!(outcome(change), Err("INVALID_INPUT"), "{label}");
@@ -141,6 +149,7 @@ fn boundary_values_are_accepted() {
         outcome(|s| {
             s.monthly_budget_usd = 1;
             s.desired_count = 4;
+            s.database_pool_max = 1;
             s.allowed_ingress_cidrs.clear();
         }),
         Ok(())
@@ -154,6 +163,13 @@ fn boundary_values_are_accepted() {
             Ok(())
         );
     }
+    assert_eq!(
+        outcome(|s| {
+            s.cpu_architecture = "ARM64".into();
+            s.database_pool_max = 100;
+        }),
+        Ok(())
+    );
 }
 
 #[test]

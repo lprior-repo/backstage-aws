@@ -111,17 +111,63 @@ pub(super) fn required_node_version(app: &Path, package: &str) -> Result<String>
     })
 }
 
-fn exact_node_pin(value: &str) -> Option<String> {
+fn parse_semver(value: &str) -> Option<(u64, u64, u64)> {
     let value = value.trim();
     let version = value.strip_prefix('v').map_or(value, |version| version);
-    if version.split('.').count() != 3
-        || version
-            .split('.')
-            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
-    {
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
         return None;
     }
-    Some(format!("v{version}"))
+    Some((major, minor, patch))
+}
+
+fn exact_node_pin(value: &str) -> Option<String> {
+    let (major, minor, patch) = parse_semver(value)?;
+    Some(format!("v{major}.{minor}.{patch}"))
+}
+
+/// Allows any same-major Node release at or above the pinned version (e.g. `24.x >= 24.22.1`),
+/// returning an optional warning when the minor or patch version differs.
+pub(super) fn check_node_version(expected: &str, actual: &str) -> Result<Option<String>> {
+    let Some(expected_ver) = parse_semver(expected) else {
+        return Err(Error::precondition_failed(format!(
+            "invalid expected Node version: {expected}"
+        )));
+    };
+    let Some(actual_ver) = parse_semver(actual) else {
+        return Err(Error::precondition_failed(format!(
+            "Node {expected} is required by this app; PATH provides unrecognized version {actual}"
+        )));
+    };
+    if actual_ver.0 != expected_ver.0 || actual_ver < expected_ver {
+        return Err(Error::precondition_failed(format!(
+            "Node {expected} (or a newer {}.x release) is required by this app; PATH provides {actual}",
+            expected_ver.0
+        )));
+    }
+    if actual_ver == expected_ver {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "warning: app pins Node {expected}, but PATH provides {actual}; continuing with compatible {}.x release",
+        expected_ver.0
+    )))
+}
+
+pub(super) fn verify_node_version(expected: &str, actual: &str) -> Result<()> {
+    if let Some(warning) = check_node_version(expected, actual)? {
+        drop(std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!(
+                "{warning}
+"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn read_node_version(node: &Path, app: &Path) -> Result<String> {

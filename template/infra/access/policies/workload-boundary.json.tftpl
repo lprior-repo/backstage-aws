@@ -8,38 +8,27 @@
         "ecr:BatchCheckLayerAvailability",
         "ecr:BatchGetImage",
         "ecr:CompleteLayerUpload",
-        "ecr:DescribeImages",
-        "ecr:DescribeImageScanFindings",
-        "ecr:DescribeRepositories",
+        "ecr:Describe*",
         "ecr:GetDownloadUrlForLayer",
         "ecr:InitiateLayerUpload",
         "ecr:PutImage",
         "ecr:UploadLayerPart",
         "ecr:StartImageScan",
-        "logs:CreateLogGroup",
-        "logs:CreateLogStream",
+        "logs:CreateLog*",
         "logs:PutLogEvents",
         "logs:DescribeLogStreams",
         "logs:DeleteLogGroup",
         "logs:ListTagsForResource",
-        "logs:PutRetentionPolicy",
-        "logs:DeleteRetentionPolicy",
-        "logs:AssociateKmsKey",
-        "logs:DisassociateKmsKey",
-        "logs:TagResource",
-        "logs:UntagResource",
-        "ecs:CreateService",
-        "ecs:DeleteService",
-        "ecs:UpdateService",
+        "logs:*RetentionPolicy",
+        "logs:*KmsKey",
+        "logs:*TagResource",
+        "ecs:*Service",
         "ecs:RegisterTaskDefinition",
         "ecs:TagResource",
-        "ecs:DescribeTasks",
-        "ecs:DescribeServices",
-        "ecs:DescribeClusters",
-        "s3:GetObject",
-        "s3:PutObject",
-        "s3:DeleteObject",
-        "secretsmanager:GetSecretValue"
+        "ecs:Describe*",
+        "s3:*Object",
+        "secretsmanager:GetSecretValue",
+        "ssm:GetParameter"
       ],
       "Resource": [
         ${jsonencode("arn:${partition}:ecr:${region}:${account_id}:repository/${name}/portal")},
@@ -51,11 +40,12 @@
         ${jsonencode("arn:${partition}:ecs:${region}:${account_id}:cluster/${name}-cluster")},
         ${jsonencode("arn:${partition}:s3:::${name}-${account_id}-${region}-seed/*")},
         ${jsonencode("arn:${partition}:s3:::${name}-${account_id}-${region}-tfstate/*")},
-        ${jsonencode("arn:${partition}:secretsmanager:${region}:${account_id}:secret:${name}/*")}
+        ${jsonencode("arn:${partition}:secretsmanager:${region}:${account_id}:secret:${name}/*")},
+        ${jsonencode("arn:${partition}:ssm:${region}:${account_id}:parameter/backstage/${name}/base/*")}
       ]
     },
     {
-      "Sid": "RegionalApiExceptions",
+      "Sid": "RegionalRead",
       "Effect": "Allow",
       "Action": [
         "ecr:GetAuthorizationToken",
@@ -72,12 +62,9 @@
       }
     },
     {
-      "Sid": "ClusterTaskListing",
+      "Sid": "ClusterList",
       "Effect": "Allow",
-      "Action": [
-        "ecs:ListTasks",
-        "ecs:ListServices"
-      ],
+      "Action": ["ecs:ListTasks", "ecs:ListServices"],
       "Resource": "*",
       "Condition": {
         "ArnEquals": {
@@ -86,7 +73,7 @@
       }
     },
     {
-      "Sid": "CloneOnlyInProjectCluster",
+      "Sid": "CloneTask",
       "Effect": "Allow",
       "Action": "ecs:RunTask",
       "Resource": ${jsonencode("arn:${partition}:ecs:${region}:${account_id}:task-definition/${name}-db-admin-clone:*")},
@@ -97,14 +84,12 @@
       }
     },
     {
-      "Sid": "PassProjectTaskRoles",
+      "Sid": "PassRoles",
       "Effect": "Allow",
       "Action": "iam:PassRole",
       "Resource": [
-        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-portal-task")},
-        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-portal-execution")},
-        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-task")},
-        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-execution")}
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-portal-*")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-db-lifecycle-*")}
       ],
       "Condition": {
         "StringEquals": {
@@ -113,7 +98,7 @@
       }
     },
     {
-      "Sid": "ReadProjectRdsMaster",
+      "Sid": "RdsMaster",
       "Effect": "Allow",
       "Action": "secretsmanager:GetSecretValue",
       "Resource": ${jsonencode("arn:${partition}:secretsmanager:${region}:${account_id}:secret:rds!db-*")},
@@ -125,13 +110,9 @@
       }
     },
     {
-      "Sid": "ProjectBucketMetadata",
+      "Sid": "BucketMeta",
       "Effect": "Allow",
-      "Action": [
-        "s3:ListBucket",
-        "s3:GetBucketLocation",
-        "s3:GetBucketVersioning"
-      ],
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:GetBucketVersioning"],
       "Resource": [
         ${jsonencode("arn:${partition}:s3:::${name}-${account_id}-${region}-tfstate")},
         ${jsonencode("arn:${partition}:s3:::${name}-${account_id}-${region}-seed")}
@@ -150,7 +131,7 @@
       }
     },
     {
-      "Sid": "DecryptProjectSecretKey",
+      "Sid": "KmsSecret",
       "Effect": "Allow",
       "Action": "kms:Decrypt",
       "Resource": ${jsonencode("arn:${partition}:kms:${region}:${account_id}:key/*")},
@@ -162,13 +143,9 @@
       }
     },
     {
-      "Sid": "ProjectS3Encryption",
+      "Sid": "KmsS3",
       "Effect": "Allow",
-      "Action": [
-        "kms:Decrypt",
-        "kms:Encrypt",
-        "kms:GenerateDataKey"
-      ],
+      "Action": ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"],
       "Resource": ${jsonencode("arn:${partition}:kms:${region}:${account_id}:key/*")},
       "Condition": {
         "StringEquals": {
@@ -184,20 +161,7 @@
       }
     },
     {
-      "Sid": "ProjectFlowLogEncryption",
-      "Effect": "Allow",
-      "Action": "kms:GenerateDataKey",
-      "Resource": ${jsonencode("arn:${partition}:kms:${region}:${account_id}:key/*")},
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/Project": ${jsonencode(name)},
-          "aws:RequestedRegion": ${jsonencode(region)},
-          "aws:PrincipalArn": ${jsonencode("arn:${partition}:iam::${account_id}:role/${name}-flow-logs")}
-        }
-      }
-    },
-    {
-      "Sid": "ProjectListenerRules",
+      "Sid": "AlbRules",
       "Effect": "Allow",
       "Action": [
         "elasticloadbalancing:CreateRule",
@@ -211,9 +175,9 @@
       ]
     },
     {
-      "Sid": "CreateTaggedTargets",
+      "Sid": "AlbCreateTg",
       "Effect": "Allow",
-      "Action": "elasticloadbalancing:CreateTargetGroup",
+      "Action": ["elasticloadbalancing:CreateTargetGroup", "elasticloadbalancing:AddTags"],
       "Resource": ${jsonencode("arn:${partition}:elasticloadbalancing:${region}:${account_id}:targetgroup/bs-*/*")},
       "Condition": {
         "StringEquals": {
@@ -222,25 +186,12 @@
       }
     },
     {
-      "Sid": "TagNewTargets",
-      "Effect": "Allow",
-      "Action": "elasticloadbalancing:AddTags",
-      "Resource": ${jsonencode("arn:${partition}:elasticloadbalancing:${region}:${account_id}:targetgroup/bs-*/*")},
-      "Condition": {
-        "StringEquals": {
-          "elasticloadbalancing:CreateAction": "CreateTargetGroup",
-          "aws:RequestTag/Project": ${jsonencode(name)}
-        }
-      }
-    },
-    {
-      "Sid": "MaintainOwnedTargets",
+      "Sid": "AlbOwnedTg",
       "Effect": "Allow",
       "Action": [
         "elasticloadbalancing:AddTags",
         "elasticloadbalancing:RemoveTags",
-        "elasticloadbalancing:ModifyTargetGroup",
-        "elasticloadbalancing:ModifyTargetGroupAttributes",
+        "elasticloadbalancing:ModifyTargetGroup*",
         "elasticloadbalancing:DeleteTargetGroup"
       ],
       "Resource": ${jsonencode("arn:${partition}:elasticloadbalancing:${region}:${account_id}:targetgroup/bs-*/*")},

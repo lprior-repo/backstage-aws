@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use std::{
+    collections::VecDeque,
     ffi::OsStr,
     path::Path,
     process::{ExitStatus, Stdio},
@@ -14,15 +15,22 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::{ChildStdout, Command},
+    process::{ChildStderr, ChildStdout, Command},
     time::{Instant, sleep_until, timeout_at},
 };
 
 const CAPTURE_LIMIT: usize = 16 * 1024 * 1024;
+const STDERR_TAIL_LIMIT: usize = 8 * 1024;
 
 enum OutputMode {
     Capture(usize),
     ForwardToStderr,
+}
+
+#[derive(Clone, Copy)]
+enum StderrMode {
+    CallerManaged,
+    TeeTail,
 }
 
 struct ProcessGroupGuard {
@@ -107,25 +115,89 @@ async fn write_stdin(
     }
 }
 
+fn push_tail(tail: &mut VecDeque<u8>, chunk: &[u8], limit: usize) {
+    let overflow = tail.len().saturating_add(chunk.len()).saturating_sub(limit);
+    if overflow >= tail.len() {
+        tail.clear();
+        let start = chunk.len().saturating_sub(limit);
+        if let Some(slice) = chunk.get(start..) {
+            tail.extend(slice.iter().copied());
+        }
+    } else {
+        drop(tail.drain(..overflow));
+        tail.extend(chunk.iter().copied());
+    }
+}
+
+async fn read_stderr_tail(mut stderr: ChildStderr) -> std::io::Result<Vec<u8>> {
+    let mut tail = VecDeque::with_capacity(STDERR_TAIL_LIMIT);
+    let mut buf = [0_u8; 4096];
+    loop {
+        let read = stderr.read(&mut buf).await?;
+        if read == 0 {
+            break;
+        }
+        let Some(chunk) = buf.get(..read) else {
+            break;
+        };
+        drop(std::io::Write::write_all(&mut std::io::stderr(), chunk));
+        push_tail(&mut tail, chunk, STDERR_TAIL_LIMIT);
+    }
+    Ok(tail.into_iter().collect())
+}
+
+async fn collect_stderr(
+    stderr: Option<ChildStderr>,
+    stderr_mode: StderrMode,
+) -> std::io::Result<Vec<u8>> {
+    match stderr_mode {
+        StderrMode::CallerManaged => Ok(Vec::new()),
+        StderrMode::TeeTail => {
+            let stderr = stderr.ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "child stderr was not piped")
+            })?;
+            read_stderr_tail(stderr).await
+        }
+    }
+}
+
 async fn collect_io(
     child: &mut dyn ChildWrapper,
     input: Option<&[u8]>,
     output_mode: &OutputMode,
-) -> std::io::Result<Vec<u8>> {
+    stderr_mode: StderrMode,
+) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
     let stdin = child.stdin().take();
+    let stderr = child.stderr().take();
     match output_mode {
         OutputMode::Capture(limit) => {
             let stdout = child.stdout().take().ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::BrokenPipe, "child stdout was not piped")
             })?;
-            let ((), output) =
-                tokio::try_join!(write_stdin(stdin, input), read_stdout(stdout, *limit))?;
-            Ok(output)
+            let ((), output, stderr_tail) = tokio::try_join!(
+                write_stdin(stdin, input),
+                read_stdout(stdout, *limit),
+                collect_stderr(stderr, stderr_mode),
+            )?;
+            Ok((output, stderr_tail))
         }
         OutputMode::ForwardToStderr => {
-            write_stdin(stdin, input).await?;
-            Ok(Vec::new())
+            let ((), stderr_tail) = tokio::try_join!(
+                write_stdin(stdin, input),
+                collect_stderr(stderr, stderr_mode),
+            )?;
+            Ok((Vec::new(), stderr_tail))
         }
+    }
+}
+
+fn format_exit_failure(status: ExitStatus, stderr_tail: &[u8]) -> String {
+    let tail = String::from_utf8_lossy(stderr_tail);
+    let trimmed = tail.trim();
+    if trimmed.is_empty() {
+        format!("exited with {status}")
+    } else {
+        format!("exited with {status}: {trimmed}")
     }
 }
 
@@ -195,7 +267,8 @@ async fn execute(
     input: Option<&[u8]>,
     limit: Duration,
     output_mode: OutputMode,
-) -> Result<(ExitStatus, Vec<u8>)> {
+    stderr_mode: StderrMode,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     let name = command
         .as_std()
         .get_program()
@@ -213,14 +286,17 @@ async fn execute(
         command.stdin(Stdio::piped());
     }
     command.stdout(stdout);
+    if matches!(stderr_mode, StderrMode::TeeTail) {
+        command.stderr(Stdio::piped());
+    }
     let mut child = spawn_owned(command).map_err(|error| failed(error.to_string()))?;
     let io_result = timeout_at(
         deadline,
-        collect_io(child.child.as_mut(), input, &output_mode),
+        collect_io(child.child.as_mut(), input, &output_mode, stderr_mode),
     )
     .await;
-    let output = match io_result {
-        Ok(Ok(output)) => output,
+    let (output, stderr_tail) = match io_result {
+        Ok(Ok(streams)) => streams,
         Ok(Err(error)) => {
             let cleanup = stop_child(&mut child).await;
             let detail = cleanup.map_or_else(
@@ -244,7 +320,7 @@ async fn execute(
         result = &mut wait => {
             let status = result.map_err(|error| failed(error.to_string()))?;
             child.group.terminate();
-            Ok((status, output))
+            Ok((status, output, stderr_tail))
         }
         () = sleep_until(deadline) => {
             child.group.terminate();
@@ -292,12 +368,21 @@ pub(crate) async fn run_with_env<S: AsRef<OsStr> + Sync>(
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
         .env("TF_IN_AUTOMATION", "1")
         .envs(env.iter().copied());
-    let (status, _) = execute(command, input, limit, OutputMode::ForwardToStderr).await?;
+    let (status, _, stderr_tail) = execute(
+        command,
+        input,
+        limit,
+        OutputMode::ForwardToStderr,
+        StderrMode::TeeTail,
+    )
+    .await?;
     status.success().then_some(()).ok_or_else(|| {
-        Error::tool_failed(program.to_string_lossy(), format!("exited with {status}"))
+        Error::tool_failed(
+            program.to_string_lossy(),
+            format_exit_failure(status, &stderr_tail),
+        )
     })
 }
 
@@ -307,7 +392,15 @@ pub(crate) async fn capture_command(
     limit: Duration,
     stdout_limit: usize,
 ) -> Result<(ExitStatus, Vec<u8>)> {
-    execute(command, None, limit, OutputMode::Capture(stdout_limit)).await
+    let (status, output, _) = execute(
+        command,
+        None,
+        limit,
+        OutputMode::Capture(stdout_limit),
+        StderrMode::CallerManaged,
+    )
+    .await?;
+    Ok((status, output))
 }
 
 /// Runs a child and captures at most 16 MiB of stdout; larger output is rejected.
@@ -322,11 +415,20 @@ pub(crate) async fn capture<S: AsRef<OsStr> + Sync>(
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
         .env("TF_IN_AUTOMATION", "1");
-    let (status, output) = capture_command(command, limit, CAPTURE_LIMIT).await?;
+    let (status, output, stderr_tail) = execute(
+        command,
+        None,
+        limit,
+        OutputMode::Capture(CAPTURE_LIMIT),
+        StderrMode::TeeTail,
+    )
+    .await?;
     status.success().then_some(output).ok_or_else(|| {
-        Error::tool_failed(program.to_string_lossy(), format!("exited with {status}"))
+        Error::tool_failed(
+            program.to_string_lossy(),
+            format_exit_failure(status, &stderr_tail),
+        )
     })
 }
 

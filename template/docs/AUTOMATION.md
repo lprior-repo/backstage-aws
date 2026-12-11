@@ -18,11 +18,11 @@ Close events use `pull_request_target` and trusted base-branch code to call `bac
 
 `deploy.yml` runs on `main` or manual dispatch. It skips until `environments/production.env` is committed. Provision production and its OAuth secret in a separate AWS account before committing that file.
 
-When `production.env` exists, the shared setup action loads it and installs Terraform and the verified CLI. The workflow assumes the production role through GitHub OIDC and calls `backstage-aws env up --scan --approve`. The CLI uses Docker Buildx to build and push the image; a manual image digest skips the build. Protect `main` and review workflow/settings changes; there is no GitHub deployment Environment or separate deployment approval.
+When `production.env` exists, the shared setup action loads it and installs Terraform and the verified CLI. The workflow assumes the production role through GitHub OIDC and calls `backstage-aws env up --scan --approve`. The CLI uses Docker Buildx to build and push the image; a manual image digest skips the build. Protect `main` and review workflow/settings changes; the `production` GitHub Environment scopes the OIDC trust subject, with no separate deployment approval.
 
 ## Identity and validation
 
-Preview OIDC trust accepts the configured repository's subjects; production accepts only its `ref:refs/heads/main` subject. Both require `aud=sts.amazonaws.com`. The workflows use no static AWS credentials, GitHub deployment Environments, or environment-scoped variables. GitHub Actions provides `GITHUB_TOKEN` for preview PR comments; OIDC supplies the AWS identity.
+Preview OIDC trust accepts only the configured repository's `environment:preview` subject; production only its `environment:production` subject. Both require `aud=sts.amazonaws.com`. The workflows use no static AWS credentials or environment-scoped variables; every setting comes from a committed env file. GitHub Actions provides `GITHUB_TOKEN` for preview PR comments; OIDC supplies the AWS identity.
 
 `Validate source` runs Terraform checks and the app's immutable install, typecheck, tests, backend build, and local PostgreSQL/application rehearsal. It needs no AWS deployment credentials. These checks do not prove an AWS rollout or application behavior.
 

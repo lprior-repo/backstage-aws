@@ -45,6 +45,10 @@ resource "aws_lb_target_group" "env" {
     healthy_threshold   = 2
     unhealthy_threshold = 3
   }
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_lb_listener_rule" "env" {
@@ -75,7 +79,7 @@ resource "aws_ecs_task_definition" "env" {
   task_role_arn            = local.base.application_task_role_arn
   runtime_platform {
     operating_system_family = "LINUX"
-    cpu_architecture        = "X86_64"
+    cpu_architecture        = var.cpu_architecture
   }
   container_definitions = jsonencode([{
     name         = "backstage"
@@ -92,6 +96,7 @@ resource "aws_ecs_task_definition" "env" {
       { name = "POSTGRES_HOST", value = local.base.database_endpoint },
       { name = "POSTGRES_PORT", value = "5432" },
       { name = "POSTGRES_DB", value = var.database_name },
+      { name = "POSTGRES_POOL_MAX", value = tostring(var.database_pool_max) },
       { name = "PGSSLROOTCERT", value = "/app/certs/aws-rds-global-bundle.pem" }
       ], local.url_scheme == "http" ? [
       # Backstage/Helmet upgrades subresources to HTTPS by default. HTTP-only

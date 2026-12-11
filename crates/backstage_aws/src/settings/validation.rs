@@ -163,6 +163,11 @@ impl Settings {
         }
         validate_cidrs(&self.allowed_ingress_cidrs)?;
         self.validate_sizes()?;
+        if !["X86_64", "ARM64"].contains(&self.cpu_architecture.as_str()) {
+            return Err(Error::invalid_input(
+                "cpu architecture must be X86_64 or ARM64",
+            ));
+        }
         let (namespace, hostname, auth_mode) = validate_derived_names(self)?;
         let plugin_secrets = self
             .plugin_secrets
@@ -198,9 +203,10 @@ impl Settings {
     fn validate_sizes(&self) -> Result<()> {
         if !(1..=100_000).contains(&self.monthly_budget_usd)
             || !(1..=4).contains(&self.desired_count)
+            || !(1..=100).contains(&self.database_pool_max)
         {
             return Err(Error::invalid_input(
-                "budget or desired count is out of range",
+                "budget, desired count or database pool max is out of range",
             ));
         }
         self.validate_network()?;
@@ -233,6 +239,7 @@ impl Settings {
         if ami_id.is_some_and(|ami| !matches(ami, r"^ami-(?:[0-9a-f]{8}|[0-9a-f]{17})$")) {
             return Err(Error::invalid_input("invalid fck-nat AMI ID"));
         }
+        validate_cidrs(&self.allowed_ingress_cidrs)?;
         Ok(())
     }
 }

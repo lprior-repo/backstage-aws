@@ -18,7 +18,13 @@ resource "aws_kms_key" "app" {
     root_principal_arn          = "arn:${local.partition}:iam::${local.account_id}:root"
     logs_service_principal      = "logs.${var.aws_region}.amazonaws.com"
     logs_encryption_context_arn = "arn:${local.partition}:logs:${var.aws_region}:${local.account_id}:log-group:/backstage/${var.name}/*"
+    logs_delivery_account_id    = local.account_id
+    logs_delivery_source_arn    = "arn:${local.partition}:logs:${var.aws_region}:${local.account_id}:*"
   })))
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_kms_alias" "app" {
@@ -212,6 +218,27 @@ resource "aws_vpc_security_group_egress_rule" "https" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
+# AmazonProvidedDNS lives at VPC base + 2. Because Terraform strips the default
+# allow-all egress rule, tasks need explicit UDP and TCP port 53 egress to
+# resolve RDS, Secrets Manager, ECR, and GitHub hostnames.
+resource "aws_vpc_security_group_egress_rule" "dns_udp" {
+  for_each          = { app = aws_security_group.app.id, admin = aws_security_group.admin.id }
+  security_group_id = each.value
+  ip_protocol       = "udp"
+  from_port         = 53
+  to_port           = 53
+  cidr_ipv4         = "${cidrhost(aws_vpc.main.cidr_block, 2)}/32"
+}
+
+resource "aws_vpc_security_group_egress_rule" "dns_tcp" {
+  for_each          = { app = aws_security_group.app.id, admin = aws_security_group.admin.id }
+  security_group_id = each.value
+  ip_protocol       = "tcp"
+  from_port         = 53
+  to_port           = 53
+  cidr_ipv4         = "${cidrhost(aws_vpc.main.cidr_block, 2)}/32"
+}
+
 resource "aws_lb" "main" {
   name                       = "${var.name}-alb"
   internal                   = false
@@ -272,7 +299,7 @@ resource "aws_ecr_repository" "portal" {
   name                 = "${var.name}/portal"
   image_tag_mutability = "IMMUTABLE_WITH_EXCLUSION"
   image_tag_mutability_exclusion_filter {
-    filter      = "buildcache"
+    filter      = "buildcache*"
     filter_type = "WILDCARD"
   }
   image_scanning_configuration {
@@ -294,9 +321,30 @@ resource "aws_ecr_lifecycle_policy" "portal" {
       }
       action = { type = "expire" }
       }, {
-      # Every build pushes a uniquely tagged image; the newest ones are the ones in use.
       rulePriority = 2
-      description  = "Keep the 50 most recent images"
+      description  = "Retain the 20 most recent production images"
+      selection = {
+        tagStatus     = "tagged"
+        tagPrefixList = ["production-"]
+        countType     = "imageCountMoreThan"
+        countNumber   = 20
+      }
+      action = { type = "expire" }
+      }, {
+      rulePriority = 3
+      description  = "Expire excess pull-request preview images without evicting production or buildcache"
+      selection = {
+        tagStatus     = "tagged"
+        tagPrefixList = ["pr-"]
+        countType     = "imageCountMoreThan"
+        countNumber   = 30
+      }
+      action = { type = "expire" }
+      }, {
+      # Preview and sandbox namespaces tag images that rules 2-3 do not
+      # match; the catch-all expires everything beyond the newest 50.
+      rulePriority = 4
+      description  = "Keep the 50 most recent images overall"
       selection = {
         tagStatus   = "any"
         countType   = "imageCountMoreThan"
@@ -406,8 +454,14 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "seed" {
 
 resource "aws_s3_bucket_policy" "seed" {
   bucket = aws_s3_bucket.seed.id
+  # VPC Flow Logs deliver Parquet files to this bucket through the
+  # delivery.logs.amazonaws.com service principal, so the policy must grant
+  # it PutObject and GetBucketAcl alongside the transport denial.
   policy = jsonencode(jsondecode(templatefile("${path.module}/policies/seed-bucket.json.tftpl", {
-    bucket_arns = [aws_s3_bucket.seed.arn, "${aws_s3_bucket.seed.arn}/*"]
+    bucket_arns     = [aws_s3_bucket.seed.arn, "${aws_s3_bucket.seed.arn}/*"]
+    bucket_arn      = aws_s3_bucket.seed.arn
+    account_id      = local.account_id
+    logs_source_arn = "arn:${local.partition}:logs:${var.aws_region}:${local.account_id}:*"
   })))
 }
 
@@ -454,6 +508,16 @@ resource "aws_db_instance" "database" {
   multi_az                      = var.database_multi_az
   deletion_protection           = true
   backup_retention_period       = 7
-  skip_final_snapshot           = false
-  final_snapshot_identifier     = "${var.name}-final"
+  skip_final_snapshot           = var.skip_final_snapshot
+  final_snapshot_identifier     = var.skip_final_snapshot ? null : (var.final_snapshot_identifier != "" ? var.final_snapshot_identifier : "${var.name}-final")
+}
+
+# Gateway VPC Endpoint for S3 so ECR layers, seed dumps, RDS CA bundle, and
+# VPC flow logs stay on the AWS backbone at zero data-processing cost.
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.${var.aws_region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = aws_route_table.application[*].id
+  tags              = { Name = "${var.name}-s3-endpoint", Project = var.name }
 }

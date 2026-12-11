@@ -1,6 +1,6 @@
 # Security overview
 
-GitHub Actions authenticates to AWS with OIDC. Preview role trust is scoped to the configured repository; production is restricted to `ref:refs/heads/main`. Both require the STS audience. There are no GitHub deployment Environments, reviewer resources, or environment-scoped variables. Protect `main`, workflow files, and committed settings through repository policy.
+GitHub Actions authenticates to AWS with OIDC. Preview role trust accepts only the configured repository's `environment:preview` subject; production only its `environment:production` subject. Both require the STS audience. The GitHub Environments carry no reviewer resources and the workflows use no environment-scoped variables. Protect `main`, workflow files, and committed settings through repository policy.
 
 Keep preview and production in separate AWS accounts. Within one account, namespaces share the RDS instance, database application role, and base secrets; a namespace is not a tenant security boundary. Use sanitized seed data only.
 

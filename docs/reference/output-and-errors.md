@@ -2,7 +2,7 @@
 
 | Stream | Contract |
 |---|---|
-| stdout | One newline-terminated JSON envelope per parsed command, success or failure. `--help`/`--version` are plain text. Parse errors use `command:"unknown"`. |
+| stdout | One newline-terminated JSON envelope per parsed command, success or failure; `--output human` / `BACKSTAGE_AWS_OUTPUT=human` prints concise human-readable text instead. `--help`/`--version` are plain text. Parse errors use `command:"unknown"`. |
 | stderr | Step JSONL and child-process output. Step events: `event:"step"`, `name`, `status` (`started`, `ok`, `failed`), `elapsed_ms`. |
 | `$GITHUB_STEP_SUMMARY` | After a successful `env up`, append its step-timing Markdown table when set. |
 

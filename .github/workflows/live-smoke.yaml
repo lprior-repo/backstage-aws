@@ -1,0 +1,142 @@
+# Live end-to-end smoke test against a dedicated sandbox AWS account.
+# Configure the `sandbox-smoke` GitHub Environment with:
+#   Variables:
+#     SMOKE_AWS_ROLE_ARN             - OIDC IAM role ARN in the sandbox AWS account
+#     SMOKE_AWS_ACCOUNT_ID           - 12-digit sandbox AWS account ID
+#     SMOKE_AWS_REGION               - AWS region (e.g. us-east-1)
+#     SMOKE_OWNER_GITHUB_ID          - Numeric GitHub user ID
+#     SMOKE_ALLOWED_INGRESS_CIDRS    - Comma-separated IPv4 CIDRs (e.g. 192.0.2.0/32)
+#     SMOKE_NAME                     - Optional resource prefix (3-20 chars, default: bs-smoke)
+#     SMOKE_DOMAIN_NAME              - Optional domain name (leave empty for domain-free mode)
+#     SMOKE_ROUTE53_ZONE_ID          - Optional Route 53 zone ID (required iff SMOKE_DOMAIN_NAME is set)
+#     SMOKE_ACCOUNT_BASELINE         - Optional true/false (default: false)
+#     SMOKE_GITHUB_OIDC_PROVIDER_ARN - Optional existing GitHub OIDC provider ARN
+#   Secrets:
+#     SMOKE_GITHUB_TOKEN             - Optional PAT with repo admin permission for `doctor`
+name: Live Smoke Test
+on:
+  workflow_dispatch:
+    inputs:
+      namespace:
+        description: Optional smoke namespace override (default smoke-<run_id>)
+        required: false
+        type: string
+  schedule:
+    # Weekly on Mondays at 06:00 UTC.
+    - cron: "0 6 * * 1"
+permissions: {}
+jobs:
+  smoke:
+    environment: sandbox-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: live-smoke-sandbox
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BACKSTAGE_AWS_NAME: ${{ vars.SMOKE_NAME || 'bs-smoke' }}
+      BACKSTAGE_AWS_AWS_ACCOUNT_ID: ${{ vars.SMOKE_AWS_ACCOUNT_ID }}
+      BACKSTAGE_AWS_AWS_REGION: ${{ vars.SMOKE_AWS_REGION }}
+      BACKSTAGE_AWS_DOMAIN_NAME: ${{ vars.SMOKE_DOMAIN_NAME }}
+      BACKSTAGE_AWS_ROUTE53_ZONE_ID: ${{ vars.SMOKE_ROUTE53_ZONE_ID }}
+      BACKSTAGE_AWS_GITHUB_REPOSITORY: ${{ github.repository }}
+      BACKSTAGE_AWS_OWNER_GITHUB_ID: ${{ vars.SMOKE_OWNER_GITHUB_ID }}
+      BACKSTAGE_AWS_ALLOWED_INGRESS_CIDRS: ${{ vars.SMOKE_ALLOWED_INGRESS_CIDRS }}
+      BACKSTAGE_AWS_ENVIRONMENT: smoke
+      BACKSTAGE_AWS_NAMESPACE: ${{ inputs.namespace || format('smoke-{0}', github.run_id) }}
+      BACKSTAGE_AWS_ACCOUNT_BASELINE: ${{ vars.SMOKE_ACCOUNT_BASELINE || 'false' }}
+      BACKSTAGE_AWS_GITHUB_OIDC_PROVIDER_ARN: ${{ vars.SMOKE_GITHUB_OIDC_PROVIDER_ARN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Select pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: Build backstage-aws CLI
+        run: cargo build --locked --release
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Initialize temporary smoke project
+        id: init
+        shell: bash
+        run: |
+          set -euo pipefail
+          project_dir="$RUNNER_TEMP/backstage-aws-smoke-$GITHUB_RUN_ID"
+          log_dir="$RUNNER_TEMP/smoke-logs"
+          mkdir -p "$log_dir"
+          "$GITHUB_WORKSPACE/target/release/backstage-aws" init --output "$project_dir" \
+            | tee "$log_dir/01-init.json"
+          echo "SMOKE_PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
+          echo "SMOKE_LOG_DIR=$log_dir" >> "$GITHUB_ENV"
+      - name: Assume sandbox AWS role via OIDC
+        id: aws
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ vars.SMOKE_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.SMOKE_AWS_REGION }}
+          allowed-account-ids: ${{ vars.SMOKE_AWS_ACCOUNT_ID }}
+          role-session-name: backstage-live-smoke-${{ github.run_id }}
+      - name: Preflight checks (doctor)
+        env:
+          GITHUB_TOKEN: ${{ secrets.SMOKE_GITHUB_TOKEN || github.token }}
+        working-directory: ${{ env.SMOKE_PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/target/release/backstage-aws" doctor \
+            | tee "$SMOKE_LOG_DIR/02-doctor.json"
+      - name: Preflight workload boundary policy
+        run: |
+          set -euo pipefail
+          policy_name="${BACKSTAGE_AWS_NAME}-workload-boundary"
+          policy_arn="arn:aws:iam::${BACKSTAGE_AWS_AWS_ACCOUNT_ID}:policy/${policy_name}"
+          if ! aws iam get-policy --policy-arn "$policy_arn" --region "$BACKSTAGE_AWS_AWS_REGION" \
+            | tee "$SMOKE_LOG_DIR/03-workload-boundary.json"; then
+            echo "::error::workload boundary ${policy_name} not found — one-time owner step: terraform -chdir=infra/access init && terraform apply (docs/prerequisites.md); fresh accounts must apply access before bootstrap."
+            exit 1
+          fi
+      - name: Bootstrap sandbox account
+        working-directory: ${{ env.SMOKE_PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/target/release/backstage-aws" bootstrap --approve \
+            | tee "$SMOKE_LOG_DIR/04-bootstrap.json"
+      - name: Provision shared base infrastructure
+        working-directory: ${{ env.SMOKE_PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/target/release/backstage-aws" base --approve \
+            | tee "$SMOKE_LOG_DIR/05-base.json"
+      - name: Deploy smoke environment (env up)
+        id: env_up
+        working-directory: ${{ env.SMOKE_PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/target/release/backstage-aws" env up --approve \
+            | tee "$SMOKE_LOG_DIR/06-env-up.json"
+      - name: Rotate database password
+        working-directory: ${{ env.SMOKE_PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/target/release/backstage-aws" db rotate-password --approve \
+            | tee "$SMOKE_LOG_DIR/07-db-rotate-password.json"
+      - name: Tear down smoke environment (guaranteed cleanup)
+        if: always() && steps.init.outcome == 'success' && steps.aws.outcome == 'success'
+        working-directory: ${{ env.SMOKE_PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/target/release/backstage-aws" env down --approve \
+            | tee "$SMOKE_LOG_DIR/08-env-down.json"
+      - name: Upload smoke test logs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: live-smoke-logs-${{ github.run_id }}
+          path: ${{ runner.temp }}/smoke-logs
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,6 +1,6 @@
 # Backstage on AWS
 
-This project contains the Backstage app, Terraform, and thin GitHub Actions workflows. Operate it with `backstage-aws`; GitHub OIDC supplies short-lived AWS credentials. There are **no GitHub deployment Environments**.
+This project contains the Backstage app, Terraform, and thin GitHub Actions workflows. Operate it with `backstage-aws`; GitHub OIDC supplies short-lived AWS credentials scoped to the exact GitHub Environments (`preview` / `production`).
 
 Full walkthrough and operator guides: [backstage-aws documentation](https://github.com/lprior-repo/backstage-aws/tree/main/docs).
 

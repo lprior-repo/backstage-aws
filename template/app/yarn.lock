@@ -156,22 +156,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@aws-sdk/client-secrets-manager@npm:3.1164.0":
-  version: 3.1164.0
-  resolution: "@aws-sdk/client-secrets-manager@npm:3.1164.0"
-  dependencies:
-    "@aws-sdk/core": "npm:^3.980.1"
-    "@aws-sdk/credential-provider-node": "npm:^3.972.94"
-    "@aws-sdk/types": "npm:^3.975.0"
-    "@smithy/core": "npm:^3.38.0"
-    "@smithy/fetch-http-handler": "npm:^5.8.0"
-    "@smithy/node-http-handler": "npm:^4.14.0"
-    "@smithy/types": "npm:^4.19.0"
-    tslib: "npm:^2.6.2"
-  checksum: 10c0/a319b8f5c33d51a0c1aa9557947898385da8b6c35dfbe526100383fc07749995628d3a6a4d4fcda8fafc1cf9421cb44ca6c1cd1a58f4c3984077967efde928d1
-  languageName: node
-  linkType: hard
-
 "@aws-sdk/client-sts@npm:^3.350.0":
   version: 3.1165.0
   resolution: "@aws-sdk/client-sts@npm:3.1165.0"
@@ -189,7 +173,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@aws-sdk/core@npm:^3.980.1, @aws-sdk/core@npm:^3.980.2":
+"@aws-sdk/core@npm:^3.980.2":
   version: 3.980.2
   resolution: "@aws-sdk/core@npm:3.980.2"
   dependencies:
@@ -281,7 +265,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@aws-sdk/credential-provider-node@npm:^3.350.0, @aws-sdk/credential-provider-node@npm:^3.972.94, @aws-sdk/credential-provider-node@npm:^3.972.95":
+"@aws-sdk/credential-provider-node@npm:^3.350.0, @aws-sdk/credential-provider-node@npm:^3.972.95":
   version: 3.972.95
   resolution: "@aws-sdk/credential-provider-node@npm:3.972.95"
   dependencies:
@@ -446,7 +430,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@aws-sdk/types@npm:^3.347.0, @aws-sdk/types@npm:^3.975.0, @aws-sdk/types@npm:^3.975.1":
+"@aws-sdk/types@npm:^3.347.0, @aws-sdk/types@npm:^3.975.1":
   version: 3.975.1
   resolution: "@aws-sdk/types@npm:3.975.1"
   dependencies:
@@ -7177,7 +7161,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@smithy/fetch-http-handler@npm:^5.8.0, @smithy/fetch-http-handler@npm:^5.8.1":
+"@smithy/fetch-http-handler@npm:^5.8.1":
   version: 5.8.1
   resolution: "@smithy/fetch-http-handler@npm:5.8.1"
   dependencies:
@@ -7188,7 +7172,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@smithy/node-http-handler@npm:^4.14.0, @smithy/node-http-handler@npm:^4.14.2":
+"@smithy/node-http-handler@npm:^4.14.2":
   version: 4.14.2
   resolution: "@smithy/node-http-handler@npm:4.14.2"
   dependencies:
@@ -9640,7 +9624,6 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "backend@workspace:packages/backend"
   dependencies:
-    "@aws-sdk/client-secrets-manager": "npm:3.1164.0"
     "@backstage/backend-defaults": "npm:0.18.1"
     "@backstage/backend-plugin-api": "npm:1.11.0"
     "@backstage/backend-test-utils": "npm:1.11.8"
@@ -21891,7 +21874,6 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "root@workspace:."
   dependencies:
-    "@aws-sdk/client-secrets-manager": "npm:3.1164.0"
     "@backstage/cli": "npm:0.36.7"
     "@backstage/cli-defaults": "npm:0.1.7"
     "@jest/environment-jsdom-abstract": "npm:^30.5.0"

@@ -555,24 +555,38 @@ async fn stage_new_password(
     Ok(())
 }
 
+/// Upper bound on `ListServices` pages (100 services per page).
+const MAX_LIST_SERVICE_PAGES: usize = 100;
+
+async fn list_cluster_services(ctx: &Ctx, cluster: &str) -> Result<Vec<String>> {
+    let mut services = Vec::new();
+    let mut next_token: Option<String> = None;
+    for _ in 0..MAX_LIST_SERVICE_PAGES {
+        let listed = ctx
+            .ecs
+            .list_services()
+            .cluster(cluster)
+            .max_results(100)
+            .set_next_token(next_token)
+            .send()
+            .await
+            .map_err(|error| Error::aws_failed("ecs", "ListServices", error.to_string()))?;
+        services.extend(listed.service_arns().iter().cloned());
+        let Some(token) = listed.next_token().filter(|token| !token.is_empty()) else {
+            return Ok(services);
+        };
+        next_token = Some(token.to_owned());
+    }
+    Err(Error::precondition_failed(
+        "the cluster has more services than this command lists; restart them in batches by hand",
+    ))
+}
+
 /// Starts a new deployment of every service in the cluster, then waits for all
 /// of them, so each task picks up the new secret value.
 async fn restart_services(ctx: &Ctx, cluster: &str) -> Result<Vec<String>> {
-    let listed = ctx
-        .ecs
-        .list_services()
-        .cluster(cluster)
-        .max_results(100)
-        .send()
-        .await
-        .map_err(|error| Error::aws_failed("ecs", "ListServices", error.to_string()))?;
-    if listed.next_token().is_some() {
-        return Err(Error::precondition_failed(
-            "the cluster has more than 100 services; restart them in batches by hand",
-        ));
-    }
-    let services = listed.service_arns();
-    for service in services {
+    let services = list_cluster_services(ctx, cluster).await?;
+    for service in &services {
         ctx.ecs
             .update_service()
             .cluster(cluster)
@@ -583,7 +597,7 @@ async fn restart_services(ctx: &Ctx, cluster: &str) -> Result<Vec<String>> {
             .map_err(|error| Error::aws_failed("ecs", "UpdateService", error.to_string()))?;
     }
     // DescribeServices, which the waiter polls, accepts ten services a call.
-    for batch in waiter_batches(services) {
+    for batch in waiter_batches(&services) {
         ctx.ecs
             .wait_until_services_stable()
             .cluster(cluster)
@@ -592,7 +606,7 @@ async fn restart_services(ctx: &Ctx, cluster: &str) -> Result<Vec<String>> {
             .await
             .map_err(|error| Error::waiter("service restart", cluster, error))?;
     }
-    Ok(services.to_vec())
+    Ok(services)
 }
 
 /// `DescribeServices` accepts at most ten services. A larger cluster is polled
@@ -612,7 +626,7 @@ mod tests {
     #[test]
     fn service_restarts_wait_in_describe_services_batches() {
         let services: Vec<_> = (0..21).map(|index| format!("svc-{index}")).collect();
-        let batches: Vec<_> = waiter_batches(&services).map(|batch| batch.len()).collect();
+        let batches: Vec<_> = waiter_batches(&services).map(<[String]>::len).collect();
         assert_eq!(
             batches,
             vec![
@@ -621,8 +635,11 @@ mod tests {
                 21 - (SERVICE_WAITER_BATCH * 2)
             ]
         );
-        assert!(waiter_batches(&services[..0]).next().is_none());
-        assert_eq!(waiter_batches(&services[..SERVICE_WAITER_BATCH]).count(), 1);
+        assert!(waiter_batches::<String>(&[]).next().is_none());
+        assert_eq!(
+            waiter_batches(services.get(..SERVICE_WAITER_BATCH).unwrap_or_default()).count(),
+            1
+        );
     }
 
     const SECRET: &str = "arn:aws:secretsmanager:us-east-1:123456789012:secret:portal/db";

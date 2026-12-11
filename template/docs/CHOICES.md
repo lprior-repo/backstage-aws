@@ -11,7 +11,7 @@
 | Identity | Guest sign-in for previews; GitHub OAuth for production. |
 | Delivery | GitHub Actions OIDC and short-lived deploy credentials. Image build and seed clone run concurrently on the preview fast path. |
 | Cost | No NAT; micro PostgreSQL with 20-GB gp3; 1-vCPU/2-GB tasks; Spot except production; no Container Insights. |
-| Configuration | Committed `environments/*.env`, loaded by shell/CI. No GitHub deployment Environments or environment-scoped variables. |
+| Configuration | Committed `environments/*.env`, loaded by shell/CI. GitHub Environments scope the OIDC trust subjects; no environment-scoped variables. |
 | Recovery | Seven-day RDS PITR; encrypted versioned state/dumps; on-demand `db dump`. Preserve KMS keys and export secret values securely. |
 
 The five-minute PR-to-URL target assumes a warm image cache and has not been measured. No real-account apply or end-to-end deployment has been performed.

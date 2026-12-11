@@ -26,13 +26,13 @@ pub async fn check(archive: &Path) -> Result<Vec<String>> {
     if !cfg!(any(
         all(
             target_os = "linux",
-            target_arch = "x86_64",
+            any(target_arch = "x86_64", target_arch = "aarch64"),
             target_env = "gnu"
         ),
         all(target_os = "macos", target_arch = "aarch64")
     )) {
         return Err(Error::precondition_failed(
-            "release archive smoke checks currently support Linux x86_64 GNU and macOS arm64 only",
+            "release archive smoke checks currently support Linux x86_64/aarch64 GNU and macOS arm64 only",
         ));
     }
 

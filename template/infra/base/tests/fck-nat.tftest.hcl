@@ -75,7 +75,7 @@ run "fck_nat_routes_private_subnets" {
     error_message = "NAT must retain isolated database routes and use hardened IMDSv2, encrypted gp3 storage, and one attached EIP."
   }
   assert {
-    condition     = toset(data.aws_ami.fck_nat[0].owners) == toset(["568608671756"]) && data.aws_ami.fck_nat[0].most_recent == false && output.fck_nat_ami_id == "ami-12345678" && output.fck_nat_private_ip == aws_instance.fck_nat[0].private_ip
+    condition     = toset(data.aws_ami.fck_nat[0].owners) == toset(["568608671756"]) && data.aws_ami.fck_nat[0].most_recent == true && output.fck_nat_ami_id == "ami-12345678" && output.fck_nat_private_ip == aws_instance.fck_nat[0].private_ip
     error_message = "The NAT image must be pinned to the official publisher and outputs must expose its selected AMI and private address."
   }
 }

@@ -106,6 +106,18 @@ variable "database_multi_az" {
   default = false
 }
 
+variable "skip_final_snapshot" {
+  type        = bool
+  default     = false
+  description = "Skip the final RDS snapshot on destroy (useful only in disposable sandbox/preview accounts)."
+}
+
+variable "final_snapshot_identifier" {
+  type        = string
+  default     = ""
+  description = "Optional custom RDS final snapshot identifier; defaults to <name>-final when skip_final_snapshot is false."
+}
+
 variable "alert_email" {
   type    = string
   default = null

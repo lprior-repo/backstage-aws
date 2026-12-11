@@ -1,7 +1,7 @@
 data "aws_ami" "fck_nat" {
   count       = var.fck_nat ? 1 : 0
   owners      = ["568608671756"]
-  most_recent = false
+  most_recent = true
 
   filter {
     name   = "architecture"

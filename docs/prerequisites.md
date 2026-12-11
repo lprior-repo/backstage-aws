@@ -8,8 +8,8 @@ Have the following ready before deployment:
 
 - A 12-digit target AWS account ID and deployment region.
 - An AWS Organization with the target account as its management account. Verify that account's management email in the console; `setup` does not check it.
-- IAM Identity Center enabled, plus an existing user whose authentication policy requires MFA.
-- A reviewed, scoped provisioner permission set assigned to that user. An account owner applies the separate `access` stack below; it does not enable Identity Center.
+- IAM Identity Center enabled, plus an existing user (authentication policy requires MFA) or a group to receive the permission set.
+- A reviewed, scoped provisioner permission set assigned to that user or group. An account owner applies the separate `access` stack below; it does not enable Identity Center.
 - Optional: a public Route 53 hosted zone for the deployment domain and its delegated name servers. Without one, set both domain settings empty for domain-free mode (plain HTTP to the ingress allow-list only; add a domain later by re-applying `base`).
 - A GitHub token with repository and workflow-file access, plus a configured Git author name and email.
 
@@ -17,7 +17,7 @@ Have the following ready before deployment:
 
 ## Create the scoped Identity Center permission set
 
-An account owner with an existing short-lived owner session applies this stack once. Use the CLI source checkout's `template/infra/access`; from a generated project use `infra/access`. IAM Identity Center and its user must already exist.
+An account owner with an existing short-lived owner session applies this stack once. Use the CLI source checkout's `template/infra/access`; from a generated project use `infra/access`. IAM Identity Center and its principal must already exist: a user, or a group when `TF_VAR_principal_type=GROUP`.
 
 ```sh
 # From the CLI source checkout:
@@ -27,9 +27,14 @@ export ACCESS_DIR=template/infra/access
 export TF_VAR_name=portal
 export TF_VAR_aws_account_id=YOUR_12_DIGIT_ACCOUNT_ID
 export TF_VAR_aws_region=us-east-1
+# Only when the Identity Center instance lives in another region; the default is us-east-1.
 export TF_VAR_identity_center_region=us-east-1
 export TF_VAR_identity_center_instance_arn=YOUR_EXISTING_INSTANCE_ARN
-export TF_VAR_principal_id=YOUR_EXISTING_IDENTITY_CENTER_USER_ID
+# Only when the Identity Center account differs from the workload account; the default is the workload account ID.
+export TF_VAR_identity_center_account_id=YOUR_12_DIGIT_ACCOUNT_ID
+export TF_VAR_principal_id=YOUR_EXISTING_IDENTITY_CENTER_USER_OR_GROUP_ID
+# USER (default) or GROUP.
+export TF_VAR_principal_type=USER
 # Only with a domain; set both or neither. Without them the role gets no DNS or certificate permissions.
 export TF_VAR_hosted_zone_id=YOUR_PUBLIC_ZONE_ID
 export TF_VAR_domain_name=preview.example.com
@@ -44,7 +49,17 @@ Review the plan, then apply it:
 terraform -chdir="$ACCESS_DIR" apply -input=false access.tfplan
 ```
 
-The stack creates a one-hour scoped provisioner permission set; it is not an administrator role. Bootstrap creates the workload boundary. This permission set may create that one policy and may not publish a new version of it or of its own capability policies. Preserve and back up the access stack's owner-managed Terraform state separately. `enable_account_controls=true` temporarily allows the default bootstrap account baseline; after bootstrap, set it to `false`, plan and apply again. If the account is already managed and you will skip that baseline, leave this value `false` and set `BACKSTAGE_AWS_ACCOUNT_BASELINE=false`.
+The stack creates a one-hour scoped provisioner permission set; it is not an administrator role. It also creates the owner-controlled workload boundary policy `<name>-workload-boundary`; bootstrap and base only reference it by name or ARN, and the provisioner permission set can only read it (`ReadWorkloadBoundary`) — it may not publish a new version or edit its own capability policies (`NoBoundaryPolicyEditing`). Preserve and back up the access stack's owner-managed Terraform state separately.
+
+Existing accounts: when `bootstrap` created the workload boundary policy before this stack existed, import it into the access state before re-applying, so the owner-managed stack takes it over instead of recreating it:
+
+```sh
+terraform -chdir="$ACCESS_DIR" import 'aws_iam_policy.workload_boundary' portal-workload-boundary
+```
+
+Use `<name>-workload-boundary` for your project name. Fresh accounts need nothing; the access stack creates the policy.
+
+`enable_account_controls=true` temporarily allows the default bootstrap account baseline; after bootstrap, set it to `false`, plan and apply again. If the account is already managed and you will skip that baseline, leave this value `false` and set `BACKSTAGE_AWS_ACCOUNT_BASELINE=false`.
 
 Configure a short-lived AWS profile for the assigned user, then sign in:
 
@@ -89,7 +104,7 @@ Check for an existing GitHub OIDC provider before bootstrap:
 aws iam list-open-id-connect-providers
 ```
 
-If `https://token.actions.githubusercontent.com` already exists, set `BACKSTAGE_AWS_GITHUB_OIDC_PROVIDER_ARN` to its ARN. Otherwise bootstrap creates the provider. No GitHub deployment Environments or environment-scoped variables are required.
+If `https://token.actions.githubusercontent.com` already exists, set `BACKSTAGE_AWS_GITHUB_OIDC_PROVIDER_ARN` to its ARN. Otherwise bootstrap creates the provider. The generated workflows run in the `preview` and `production` GitHub Environments, and the deploy role's trust binds the repository and the environment used at bootstrap (`repo:<owner>/<repo>:environment:<environment>`). Protect the `production` environment as needed.
 
 ## Local tools and versions
 

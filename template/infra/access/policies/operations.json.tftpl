@@ -86,6 +86,13 @@
       "Action": ["cloudwatch:UntagResource"],
       "Resource": [${jsonencode("arn:${partition}:cloudwatch:${region}:${account_id}:alarm:${name}-*")}],
       "Condition": {"StringEquals": {"aws:RequestedRegion": ${jsonencode(region)}}, "ForAllValues:StringEquals": {"aws:TagKeys": ["ManagedBy", "Environment"]}}
+    },
+    {
+      "Sid": "ManageBaseSsmOutputs",
+      "Effect": "Allow",
+      "Action": ["ssm:PutParameter", "ssm:GetParameter", "ssm:GetParameters", "ssm:DeleteParameter", "ssm:AddTagsToResource", "ssm:RemoveTagsFromResource", "ssm:ListTagsForResource"],
+      "Resource": [${jsonencode("arn:${partition}:ssm:${region}:${account_id}:parameter/backstage/${name}/base/*")}],
+      "Condition": {"StringEquals": {"aws:RequestedRegion": ${jsonencode(region)}}}
     }
   ]
 }

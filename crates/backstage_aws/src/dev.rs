@@ -105,11 +105,7 @@ async fn validate_runtime(
         ))
     })?;
     let actual_node = setup::read_node_version(&node, &app).await?;
-    if actual_node != expected_node {
-        return Err(Error::precondition_failed(format!(
-            "Node {expected_node} is required by this app; PATH provides {actual_node}"
-        )));
-    }
+    setup::verify_node_version(&expected_node, &actual_node)?;
     setup::yarn_release(&app)?;
     Postgres::verify_runtime(&app, engine).await?;
     Ok(app)

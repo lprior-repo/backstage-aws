@@ -10,7 +10,7 @@ variable "github_repository" {
 variable "environment" {
   type        = string
   default     = "preview"
-  description = "`production` accepts workflow runs on the main branch only; any other value accepts every run in the repository."
+  description = "GitHub Deployment Environment bound in the OIDC subject claim (for example `preview` or `production`)."
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{1,19}$", var.environment))
     error_message = "Use a 2-20 character lowercase environment name."
@@ -45,13 +45,12 @@ resource "aws_iam_role" "github_deploy" {
   count                = var.github_repository != null ? 1 : 0
   name                 = "${var.name}-github-deploy"
   max_session_duration = 3600
-  permissions_boundary = aws_iam_policy.workload_boundary.arn
+  permissions_boundary = data.aws_iam_policy.workload_boundary.arn
   assume_role_policy = jsonencode(jsondecode(templatefile("${path.module}/policies/github-deploy-trust.json.tftpl", {
     github_oidc_provider_arn = local.github_provider_arn
-    github_oidc_subject      = "repo:${var.github_repository}:${var.environment == "production" ? "ref:refs/heads/main" : "*"}"
+    github_oidc_subject      = "repo:${var.github_repository}:environment:${var.environment}"
   })))
 
-  depends_on = [time_sleep.workload_boundary]
 }
 
 resource "aws_iam_role_policy" "github_deploy" {
@@ -77,6 +76,7 @@ resource "aws_iam_role_policy" "github_deploy" {
     environment_state_object_arn = "${local.bucket_arn}/env/*"
     state_kms_key_arn            = aws_kms_key.state.arn
     project_kms_key_arn          = "arn:${data.aws_partition.current.partition}:kms:${var.aws_region}:${var.aws_account_id}:key/*"
+    ssm_base_parameter_arn       = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${var.aws_account_id}:parameter/backstage/${var.name}/base/*"
     aws_region                   = var.aws_region
   })))
 }

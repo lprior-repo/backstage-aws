@@ -80,7 +80,7 @@ fn plan_arguments_do_not_apply_or_write_a_plan_file() {
 }
 
 #[test]
-fn the_html_report_escapes_check_text_and_names_both_groups() -> TestResult {
+fn the_html_report_escapes_check_text_and_names_both_groups() {
     let report = super::Report {
         status: ReportStatus::LocalChecksPassed,
         summary: "Every local check that ran passed.".to_owned(),
@@ -107,7 +107,6 @@ fn the_html_report_escapes_check_text_and_names_both_groups() -> TestResult {
     assert!(!html.contains("<script>alert(1)</script>"));
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(html.contains("Not checked"));
-    Ok(())
 }
 
 #[tokio::test]

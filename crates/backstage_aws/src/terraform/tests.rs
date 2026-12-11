@@ -183,7 +183,13 @@ const PLAN_AND_APPLY: [&str; 2] = [
 #[tokio::test]
 async fn only_the_pinned_terraform_version_is_accepted() -> TestResult {
     let dir = tempfile::tempdir()?;
-    for (version, accepted) in [("1.17.2", true), ("1.17.3", false), ("1.9.0", false)] {
+    for (version, accepted) in [
+        ("1.17.2", true),
+        ("1.17.3", true),
+        ("1.17.1", false),
+        ("1.18.0", false),
+        ("1.9.0", false),
+    ] {
         let link = dir.path().join(format!("terraform-{version}"));
         std::os::unix::fs::symlink(FAKE_TERRAFORM, &link)?;
         assert_eq!(verify_version(&link).await.is_ok(), accepted, "{version}");

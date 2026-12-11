@@ -4,7 +4,23 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use std::{fs::OpenOptions, io::Write, path::PathBuf, time::Instant};
+use std::{fmt::Write as _, fs::OpenOptions, io::Write, path::PathBuf, time::Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum OutputFormat {
+    #[default]
+    Json,
+    Human,
+}
+
+impl OutputFormat {
+    pub(crate) fn from_env() -> Self {
+        match std::env::var("BACKSTAGE_AWS_OUTPUT") {
+            Ok(value) if value.eq_ignore_ascii_case("human") => Self::Human,
+            _ => Self::Json,
+        }
+    }
+}
 
 /// Everything a command needs: validated settings, AWS clients, Terraform.
 pub(crate) struct Ctx {
@@ -198,37 +214,140 @@ mod polling_deadline_tests {
         );
     }
 }
-pub(crate) fn print_success(command: &str, result: impl Serialize) -> Result<()> {
-    print_envelope(&serde_json::json!({"ok":true,"command":command,"result":result}))
-}
-pub(crate) fn print_failure(command: &str, error: &Error) -> Result<()> {
-    let mut failure = serde_json::json!({
-        "code": error.code(),
-        "message": error.to_string(),
-        "retryable": error.retryable()
-    });
-    let details = match error {
-        Error::SetupBlocked(report) => Some(
-            serde_json::to_value(report).map_err(|error| Error::state_failed(error.to_string()))?,
-        ),
-        Error::VerifyFailed(report) => Some(
-            serde_json::to_value(report).map_err(|error| Error::state_failed(error.to_string()))?,
-        ),
-        _ => None,
-    };
-    if let Some(details) = details {
-        failure
-            .as_object_mut()
-            .ok_or_else(|| Error::state_failed("error envelope is not an object"))?
-            .insert(String::from("details"), details);
+pub(crate) fn print_success(
+    command: &str,
+    result: impl Serialize,
+    format: OutputFormat,
+) -> Result<()> {
+    match format {
+        OutputFormat::Json => {
+            print_envelope(&serde_json::json!({"ok":true,"command":command,"result":result}))
+        }
+        OutputFormat::Human => {
+            let value = serde_json::to_value(result)
+                .map_err(|error| Error::state_failed(error.to_string()))?;
+            write_stdout_line(&format_human_success(command, &value))
+        }
     }
-    print_envelope(&serde_json::json!({"ok":false,"command":command,"error":failure}))
+}
+pub(crate) fn print_failure(command: &str, error: &Error, format: OutputFormat) -> Result<()> {
+    match format {
+        OutputFormat::Json => {
+            let mut failure = serde_json::json!({
+                "code": error.code(),
+                "message": error.to_string(),
+                "retryable": error.retryable()
+            });
+            let details = match error {
+                Error::SetupBlocked(report) => Some(
+                    serde_json::to_value(report)
+                        .map_err(|error| Error::state_failed(error.to_string()))?,
+                ),
+                Error::VerifyFailed(report) => Some(
+                    serde_json::to_value(report)
+                        .map_err(|error| Error::state_failed(error.to_string()))?,
+                ),
+                _ => None,
+            };
+            if let Some(details) = details {
+                failure
+                    .as_object_mut()
+                    .ok_or_else(|| Error::state_failed("error envelope is not an object"))?
+                    .insert(String::from("details"), details);
+            }
+            print_envelope(&serde_json::json!({"ok":false,"command":command,"error":failure}))
+        }
+        OutputFormat::Human => write_stdout_line(&format_human_failure(command, error)),
+    }
+}
+fn format_human_success(command: &str, value: &Value) -> String {
+    let mut out = format!("ok: {command}");
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map {
+                match item {
+                    Value::Null => {}
+                    Value::String(text) => {
+                        let _ = write!(out, "\n  {key}: {text}");
+                    }
+                    Value::Bool(flag) => {
+                        let _ = write!(out, "\n  {key}: {flag}");
+                    }
+                    Value::Number(num) => {
+                        let _ = write!(out, "\n  {key}: {num}");
+                    }
+                    Value::Array(items) if items.is_empty() => {
+                        let _ = write!(out, "\n  {key}: (none)");
+                    }
+                    Value::Array(items)
+                        if items.iter().all(|entry| {
+                            matches!(entry, Value::String(_) | Value::Number(_) | Value::Bool(_))
+                        }) =>
+                    {
+                        let joined = items
+                            .iter()
+                            .map(|entry| match entry {
+                                Value::String(text) => text.clone(),
+                                other => other.to_string(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = write!(out, "\n  {key}: {joined}");
+                    }
+                    Value::Array(items) => {
+                        let _ = write!(out, "\n  {key}: {} item(s)", items.len());
+                    }
+                    Value::Object(_) => {
+                        let _ = write!(out, "\n  {key}: {item}");
+                    }
+                }
+            }
+        }
+        Value::Null => {}
+        other => {
+            let _ = write!(out, "\n  {other}");
+        }
+    }
+    out
+}
+fn format_human_failure(command: &str, error: &Error) -> String {
+    let retryable = if error.retryable() {
+        " (retryable)"
+    } else {
+        ""
+    };
+    let mut out = format!("error [{}]: {command}: {error}{retryable}", error.code());
+    if let Error::SetupBlocked(report) = error {
+        for check in &report.checks {
+            let _ = write!(
+                out,
+                "\n  [{:?}] {:?}: {}",
+                check.status, check.stage, check.detail
+            );
+        }
+        if let Some(next) = &report.next {
+            let _ = write!(out, "\nnext: {}", next.title);
+            for line in &next.instructions {
+                let _ = write!(out, "\n  {line}");
+            }
+            if let Some(argv) = &next.command {
+                let _ = write!(out, "\n  run: {}", argv.join(" "));
+            }
+        }
+    }
+    out
 }
 fn print_envelope(value: &Value) -> Result<()> {
     let bytes =
         serde_json::to_vec(value).map_err(|error| Error::state_failed(error.to_string()))?;
     let mut out = std::io::stdout().lock();
     out.write_all(&bytes)
+        .and_then(|()| out.write_all(b"\n"))
+        .map_err(|error| Error::state_failed(error.to_string()))
+}
+fn write_stdout_line(text: &str) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(text.as_bytes())
         .and_then(|()| out.write_all(b"\n"))
         .map_err(|error| Error::state_failed(error.to_string()))
 }

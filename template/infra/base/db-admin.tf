@@ -126,20 +126,25 @@ resource "aws_iam_role_policy" "db_lifecycle_task_access" {
       },
       {
         Effect   = "Allow"
-        Action   = ["secretsmanager:PutSecretValue"]
-        Resource = [aws_secretsmanager_secret.db_lifecycle.arn]
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [aws_secretsmanager_secret.app_db.arn]
       },
       {
         Effect   = "Allow"
-        Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [aws_secretsmanager_secret.app_db.arn]
+        Action   = ["s3:GetObject"]
+        Resource = ["${aws_s3_bucket.seed.arn}/certs/aws-rds-global-bundle.pem"]
       },
       {
         Effect   = "Allow"
         Action   = ["kms:Decrypt"]
         Resource = aws_kms_key.app.arn
         Condition = {
-          StringEquals = { "kms:ViaService" = "secretsmanager.${var.aws_region}.amazonaws.com" }
+          StringEquals = {
+            "kms:ViaService" = [
+              "secretsmanager.${var.aws_region}.amazonaws.com",
+              "s3.${var.aws_region}.amazonaws.com"
+            ]
+          }
         }
       }
     ]
@@ -158,35 +163,18 @@ resource "aws_cloudwatch_log_group" "portal" {
   kms_key_id        = aws_kms_key.app.arn
 }
 
-resource "aws_cloudwatch_log_group" "flow" {
-  name              = "/backstage/${var.name}/vpc-flow"
-  retention_in_days = var.log_retention_days
-  kms_key_id        = aws_kms_key.app.arn
-}
-
-resource "aws_iam_role" "flow_logs" {
-  name                 = "${var.name}-flow-logs"
-  permissions_boundary = local.workload_permissions_boundary_arn
-  assume_role_policy = jsonencode(jsondecode(templatefile("${path.module}/policies/flow-logs-trust.json.tftpl", {
-    account_id = local.account_id
-  })))
-}
-
-resource "aws_iam_role_policy" "flow_logs" {
-  role = aws_iam_role.flow_logs.id
-  policy = jsonencode(jsondecode(templatefile("${path.module}/policies/flow-logs-role.json.tftpl", {
-    log_group_arn = "${aws_cloudwatch_log_group.flow.arn}:*"
-    kms_key_arn   = aws_kms_key.app.arn
-  })))
-}
-
+# Route VPC Flow Logs to S3 in Parquet format instead of CloudWatch Logs to
+# avoid $0.50/GB CloudWatch ingestion charges while retaining full auditability.
 resource "aws_flow_log" "main" {
   vpc_id               = aws_vpc.main.id
   traffic_type         = "ALL"
-  iam_role_arn         = aws_iam_role.flow_logs.arn
-  log_destination      = aws_cloudwatch_log_group.flow.arn
-  log_destination_type = "cloud-watch-logs"
-  depends_on           = [aws_iam_role_policy.flow_logs]
+  log_destination      = "${aws_s3_bucket.seed.arn}/flow-logs/"
+  log_destination_type = "s3"
+  destination_options {
+    file_format                = "parquet"
+    hive_compatible_partitions = true
+    per_hour_partition         = true
+  }
 }
 
 locals {
@@ -206,28 +194,44 @@ resource "aws_ecs_task_definition" "db_admin_init" {
   memory                   = "512"
   execution_role_arn       = aws_iam_role.db_admin_execution.arn
   task_role_arn            = aws_iam_role.db_admin_task.arn
-  container_definitions = jsonencode([{
-    name       = "db-admin"
-    image      = "public.ecr.aws/docker/library/postgres:16"
-    essential  = true
-    entryPoint = ["/bin/sh", "-ec"]
-    command    = [file("${path.module}/scripts/initialize-db.sh")]
-    environment = [
-      { name = "APP_ROLE", value = var.database_application_username },
-      { name = "LIFECYCLE_ROLE", value = "backstage_lifecycle" },
-      { name = "PGHOST", value = aws_db_instance.database.address },
-      { name = "PGPORT", value = tostring(aws_db_instance.database.port) },
-      { name = "PGDATABASE", value = "postgres" },
-      { name = "PGUSER", value = "backstage_admin" },
-      { name = "PGSSLMODE", value = "require" }
-    ]
-    secrets = [
-      { name = "PGPASSWORD", valueFrom = "${aws_db_instance.database.master_user_secret[0].secret_arn}:password::" },
-      { name = "APP_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app_db.arn}:password:AWSCURRENT:" },
-      { name = "LIFECYCLE_PASSWORD", valueFrom = "${aws_secretsmanager_secret.db_lifecycle.arn}:password:AWSCURRENT:" }
-    ]
-    logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.db_admin.name, awslogs-region = var.aws_region, awslogs-stream-prefix = "init" } }
-  }])
+  volume { name = "certs" }
+  container_definitions = jsonencode([
+    {
+      name             = "rds-ca"
+      image            = "public.ecr.aws/aws-cli/aws-cli:2"
+      essential        = false
+      entryPoint       = ["/bin/sh", "-ec"]
+      command          = ["aws s3 cp \"s3://${aws_s3_bucket.seed.id}/certs/aws-rds-global-bundle.pem\" /certs/rds-ca.pem"]
+      mountPoints      = [{ sourceVolume = "certs", containerPath = "/certs", readOnly = false }]
+      environment      = [{ name = "AWS_REGION", value = var.aws_region }]
+      logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.db_admin.name, awslogs-region = var.aws_region, awslogs-stream-prefix = "rds-ca" } }
+    },
+    {
+      name        = "db-admin"
+      image       = "public.ecr.aws/docker/library/postgres:16"
+      essential   = true
+      dependsOn   = [{ containerName = "rds-ca", condition = "SUCCESS" }]
+      entryPoint  = ["/bin/sh", "-ec"]
+      command     = [file("${path.module}/scripts/initialize-db.sh")]
+      mountPoints = [{ sourceVolume = "certs", containerPath = "/certs", readOnly = true }]
+      environment = [
+        { name = "APP_ROLE", value = var.database_application_username },
+        { name = "LIFECYCLE_ROLE", value = "backstage_lifecycle" },
+        { name = "PGHOST", value = aws_db_instance.database.address },
+        { name = "PGPORT", value = tostring(aws_db_instance.database.port) },
+        { name = "PGDATABASE", value = "postgres" },
+        { name = "PGUSER", value = "backstage_admin" },
+        { name = "PGSSLMODE", value = "verify-full" },
+        { name = "PGSSLROOTCERT", value = "/certs/rds-ca.pem" }
+      ]
+      secrets = [
+        { name = "PGPASSWORD", valueFrom = "${aws_db_instance.database.master_user_secret[0].secret_arn}:password::" },
+        { name = "APP_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app_db.arn}:password:AWSCURRENT:" },
+        { name = "LIFECYCLE_PASSWORD", valueFrom = "${aws_secretsmanager_secret.db_lifecycle.arn}:password:AWSCURRENT:" }
+      ]
+      logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.db_admin.name, awslogs-region = var.aws_region, awslogs-stream-prefix = "init" } }
+    }
+  ])
 }
 
 resource "aws_ecs_task_definition" "db_admin_rotate" {
@@ -250,11 +254,12 @@ resource "aws_ecs_task_definition" "db_admin_rotate" {
         aws s3 cp "s3://$SEED_BUCKET/$ROTATION_LOCK_KEY" /rotation/operation.json >/dev/null
         version_id=$(sed -n 's/.*"id":"\([0-9a-f-]*\)".*/\1/p' /rotation/operation.json)
         [ "$version_id" = "$ROTATION_ID" ]
-        password=$(aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --version-id "$version_id" --query SecretString --output text | sed -n 's/.*"password":"\([A-Za-z0-9]\{40\}\)".*/\1/p')
-        [ "$${#password}" -eq 40 ]
-        case "$password" in *[!A-Za-z0-9]*) exit 1 ;; esac
+        password=$(aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --version-id "$version_id" --query SecretString --output text | sed -n 's/.*"password":"\([^"\\]*\)".*/\1/p')
+        [ "$${#password}" -ge 32 ]
+        [ "$${#password}" -le 128 ]
         printf '%s' "$password" > /rotation/password
         unset password
+        aws s3 cp "s3://$SEED_BUCKET/certs/aws-rds-global-bundle.pem" /rotation/rds-ca.pem >/dev/null
       EOT
       ]
       mountPoints = [{ sourceVolume = "rotation", containerPath = "/rotation", readOnly = false }]
@@ -281,7 +286,8 @@ resource "aws_ecs_task_definition" "db_admin_rotate" {
         { name = "PGPORT", value = tostring(aws_db_instance.database.port) },
         { name = "PGDATABASE", value = "postgres" },
         { name = "PGUSER", value = "backstage_admin" },
-        { name = "PGSSLMODE", value = "require" }
+        { name = "PGSSLMODE", value = "verify-full" },
+        { name = "PGSSLROOTCERT", value = "/rotation/rds-ca.pem" }
       ]
       secrets = [
         { name = "PGPASSWORD", valueFrom = "${aws_db_instance.database.master_user_secret[0].secret_arn}:password::" }
@@ -301,12 +307,26 @@ resource "aws_ecs_task_definition" "db_admin_clone" {
   # RDS master, so CI can never pass master credentials to an environment.
   execution_role_arn = aws_iam_role.db_lifecycle_execution.arn
   task_role_arn      = aws_iam_role.db_lifecycle_task.arn
-  container_definitions = jsonencode([{
-    name       = "db-admin"
-    image      = "public.ecr.aws/docker/library/postgres:16"
-    essential  = true
-    entryPoint = ["/bin/sh", "-ec"]
-    command = [<<-EOT
+  volume { name = "certs" }
+  container_definitions = jsonencode([
+    {
+      name             = "rds-ca"
+      image            = "public.ecr.aws/aws-cli/aws-cli:2"
+      essential        = false
+      entryPoint       = ["/bin/sh", "-ec"]
+      command          = ["aws s3 cp \"s3://${aws_s3_bucket.seed.id}/certs/aws-rds-global-bundle.pem\" /certs/rds-ca.pem"]
+      mountPoints      = [{ sourceVolume = "certs", containerPath = "/certs", readOnly = false }]
+      environment      = [{ name = "AWS_REGION", value = var.aws_region }]
+      logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.db_admin.name, awslogs-region = var.aws_region, awslogs-stream-prefix = "rds-ca" } }
+    },
+    {
+      name        = "db-admin"
+      image       = "public.ecr.aws/docker/library/postgres:16"
+      essential   = true
+      dependsOn   = [{ containerName = "rds-ca", condition = "SUCCESS" }]
+      entryPoint  = ["/bin/sh", "-ec"]
+      mountPoints = [{ sourceVolume = "certs", containerPath = "/certs", readOnly = true }]
+      command = [<<-EOT
       if [ "$DB_ACTION" = drop ]; then
         psql --set=ON_ERROR_STOP=1 --set=db_name="$DB_NAME" <<'SQL'
       SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'db_name') \gexec
@@ -317,21 +337,23 @@ resource "aws_ecs_task_definition" "db_admin_clone" {
       SQL
       fi
     EOT
-    ]
-    environment = [
-      { name = "DB_ACTION", value = "clone" },
-      { name = "PGHOST", value = aws_db_instance.database.address },
-      { name = "PGPORT", value = tostring(aws_db_instance.database.port) },
-      { name = "PGDATABASE", value = "postgres" },
-      { name = "PGUSER", value = "backstage_lifecycle" },
-      { name = "APP_ROLE", value = var.database_application_username },
-      { name = "PGSSLMODE", value = "require" }
-    ]
-    secrets = [
-      { name = "PGPASSWORD", valueFrom = "${aws_secretsmanager_secret.db_lifecycle.arn}:password:AWSCURRENT:" }
-    ]
-    logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.db_admin.name, awslogs-region = var.aws_region, awslogs-stream-prefix = "clone" } }
-  }])
+      ]
+      environment = [
+        { name = "DB_ACTION", value = "clone" },
+        { name = "PGHOST", value = aws_db_instance.database.address },
+        { name = "PGPORT", value = tostring(aws_db_instance.database.port) },
+        { name = "PGDATABASE", value = "postgres" },
+        { name = "PGUSER", value = "backstage_lifecycle" },
+        { name = "APP_ROLE", value = var.database_application_username },
+        { name = "PGSSLMODE", value = "verify-full" },
+        { name = "PGSSLROOTCERT", value = "/certs/rds-ca.pem" }
+      ]
+      secrets = [
+        { name = "PGPASSWORD", valueFrom = "${aws_secretsmanager_secret.db_lifecycle.arn}:password:AWSCURRENT:" }
+      ]
+      logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.db_admin.name, awslogs-region = var.aws_region, awslogs-stream-prefix = "clone" } }
+    }
+  ])
 }
 
 resource "aws_ecs_task_definition" "db_admin_seed_restore" {
@@ -349,7 +371,7 @@ resource "aws_ecs_task_definition" "db_admin_seed_restore" {
       image       = "public.ecr.aws/aws-cli/aws-cli:2"
       essential   = false
       entryPoint  = ["/bin/sh", "-ec"]
-      command     = ["aws s3 cp \"s3://$SEED_BUCKET/$SEED_OBJECT_KEY\" /dump/seed.dump"]
+      command     = ["aws s3 cp \"s3://$SEED_BUCKET/$SEED_OBJECT_KEY\" /dump/seed.dump && aws s3 cp \"s3://$SEED_BUCKET/certs/aws-rds-global-bundle.pem\" /dump/rds-ca.pem"]
       mountPoints = [{ sourceVolume = "dump", containerPath = "/dump", readOnly = false }]
       environment = [
         { name = "AWS_REGION", value = var.aws_region },
@@ -374,7 +396,8 @@ resource "aws_ecs_task_definition" "db_admin_seed_restore" {
         { name = "PGPORT", value = tostring(aws_db_instance.database.port) },
         { name = "PGDATABASE", value = "postgres" },
         { name = "PGUSER", value = "backstage_admin" },
-        { name = "PGSSLMODE", value = "require" }
+        { name = "PGSSLMODE", value = "verify-full" },
+        { name = "PGSSLROOTCERT", value = "/dump/rds-ca.pem" }
       ]
       secrets = [
         { name = "PGPASSWORD", valueFrom = "${aws_db_instance.database.master_user_secret[0].secret_arn}:password::" }

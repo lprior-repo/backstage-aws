@@ -36,13 +36,20 @@ fn path_value(path: &std::path::Path) -> crate::error::Result<&str> {
 
 fn append_settings(command: &mut Vec<String>, settings: &Settings) -> crate::error::Result<()> {
     append_pair(command, "--project", path_value(&settings.project)?);
-    append_pair(command, "--name", &settings.name);
-    append_pair(command, "--aws-account-id", &settings.aws_account_id);
-    append_pair(command, "--aws-region", &settings.aws_region);
-    append_pair(command, "--domain-name", &settings.domain_name);
-    append_pair(command, "--route53-zone-id", &settings.route53_zone_id);
-    append_pair(command, "--github-repository", &settings.github_repository);
-    append_pair(command, "--owner-github-id", &settings.owner_github_id);
+    if settings.container_engine != crate::container::ContainerEngine::Docker {
+        append_pair(
+            command,
+            "--container-engine",
+            settings.container_engine.program(),
+        );
+    }
+    append_non_empty(command, "--name", &settings.name);
+    append_non_empty(command, "--aws-account-id", &settings.aws_account_id);
+    append_non_empty(command, "--aws-region", &settings.aws_region);
+    append_non_empty(command, "--domain-name", &settings.domain_name);
+    append_non_empty(command, "--route53-zone-id", &settings.route53_zone_id);
+    append_non_empty(command, "--github-repository", &settings.github_repository);
+    append_non_empty(command, "--owner-github-id", &settings.owner_github_id);
     append_optional(command, "--budget-email", settings.budget_email.as_deref());
     append_optional(command, "--alert-email", settings.alert_email.as_deref());
     settings.allowed_ingress_cidrs.iter().for_each(|value| {
@@ -110,8 +117,16 @@ fn append_network(command: &mut Vec<String>, settings: &Settings) {
     );
 }
 
+fn append_non_empty(command: &mut Vec<String>, flag: &str, value: &str) {
+    if !value.is_empty() {
+        append_pair(command, flag, value);
+    }
+}
+
 fn append_optional(command: &mut Vec<String>, flag: &str, value: Option<&str>) {
-    if let Some(value) = value {
+    if let Some(value) = value
+        && !value.is_empty()
+    {
         append_pair(command, flag, value);
     }
 }

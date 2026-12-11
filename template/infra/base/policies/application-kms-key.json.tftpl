@@ -32,6 +32,23 @@
       },
       "Action": ["kms:Decrypt", "kms:GenerateDataKey*"],
       "Resource": "*"
+    },
+    {
+      "Sid": "AllowLogsDeliveryToUseTheKey",
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "delivery.logs.amazonaws.com"
+      },
+      "Action": ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:SourceAccount": ${jsonencode(logs_delivery_account_id)}
+        },
+        "ArnLike": {
+          "aws:SourceArn": ${jsonencode(logs_delivery_source_arn)}
+        }
+      }
     }
   ]
 }

@@ -1,6 +1,6 @@
 # Production
 
-Use a separate AWS account and `production` environment. Production does not use Spot by default. Generated production deploys use GitHub OIDC and the `<name>-github-deploy` role, whose trust is limited to the configured repository's `refs/heads/main`. No GitHub Deployment Environment or long-lived AWS key is required.
+Use a separate AWS account and `production` environment. Production does not use Spot by default. Generated production deploys use GitHub OIDC and the `<name>-github-deploy` role, whose trust is limited to `repo:<owner>/<repo>:environment:production`: the deploy job runs in the protected `production` GitHub Environment. No long-lived AWS key is required.
 
 Every successful `backstage-aws` command exits 0 and prints one JSON document. Exit 2 means invalid input, 3 blocked/precondition, 4 external or state failure, and 5 timeout; remote work may continue after exit 5.
 
@@ -46,7 +46,7 @@ Every successful `backstage-aws` command exits 0 and prints one JSON document. E
    backstage-aws secrets set-identity --file /secure/oauth.json --approve
    ```
 
-   The JSON keys are `clientId` and `clientSecret`. Expected: exit 0 and JSON `result.secret_arn` and `result.version_id`; secret values are not printed. The configured callback is `https://YOUR_PRODUCTION_HOST/api/auth/github/handler/frame`. This command writes a Secrets Manager version but does not restart running tasks.
+   The JSON keys are `clientId` and `clientSecret`. Expected: exit 0 and JSON `result.secret_arn` and `result.version_id`; secret values are not printed. The configured callback is `https://YOUR_PRODUCTION_HOST/api/auth/github/handler/frame`. This command writes a Secrets Manager version but does not restart running tasks; run `backstage-aws env restart --approve` to force a new deployment and wait for a healthy target.
 4. Review the full checkout, including `environments/production.env` and generated `.github/workflows/`, then publish to enable the main-branch production workflow:
 
    ```sh
@@ -55,7 +55,7 @@ Every successful `backstage-aws` command exits 0 and prints one JSON document. E
    GITHUB_TOKEN="$(gh auth token)" backstage-aws publish --approve
    ```
 
-   Expected: `git status` exits 0; `publish` exits 0 and returns JSON `result.repository`, `result.created`, and `result.commit`. `publish` stages all checkout changes, commits if dirty, and pushes the checked-out `HEAD` to `main`; it requires repository-admin token access. If main is protected, publish through the normal reviewed branch/PR process instead. The generated production workflow runs `env up --scan --approve` on push to main or manual dispatch; manual dispatch accepts an optional image digest.
+   Expected: `git status` exits 0; `publish` exits 0 and returns JSON `result.repository`, `result.created`, and `result.commit`. `publish` stages all checkout changes, commits if dirty, and pushes the checked-out `HEAD` to `main`; it requires repository-admin token access. If main is protected, publish through the normal reviewed branch/PR process instead. The generated production workflow first runs the reusable `validate.yml` checks, then deploys in the `production` GitHub Environment on push to main or manual dispatch: `env up --scan --approve`. Manual dispatch accepts an optional `image_digest` and an optional `source_image_uri` to promote a preview/staging ECR digest into production ECR (verified during promotion) before deploying; the deploy skips gracefully while `environments/production.env` is absent.
 
 ## Operate and recover
 

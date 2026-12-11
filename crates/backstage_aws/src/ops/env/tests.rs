@@ -11,6 +11,7 @@ use aws_sdk_ecs::{
         describe_services::{DescribeServicesError, DescribeServicesOutput},
         describe_tasks::DescribeTasksOutput,
         run_task::{RunTaskInput, RunTaskOutput},
+        update_service::UpdateServiceOutput,
     },
     types::{Container, Deployment, Service, Task},
 };
@@ -70,6 +71,25 @@ fn service(deployments: &[Rollout]) -> Service {
             .rollout_state_reason("tasks failed to start")
             .build()
     });
+    Service::builder()
+        .set_deployments(Some(deployments.collect()))
+        .build()
+}
+
+/// Like [`service`] but with deployment ids, so restart can tell the forced
+/// deployment from the previous one.
+fn identified_service(deployments: &[(&str, Rollout)]) -> Service {
+    let deployments = deployments
+        .iter()
+        .map(|(id, (status, task_definition, state))| {
+            Deployment::builder()
+                .id(*id)
+                .status(*status)
+                .task_definition(*task_definition)
+                .rollout_state(state.clone())
+                .rollout_state_reason("tasks failed to start")
+                .build()
+        });
     Service::builder()
         .set_deployments(Some(deployments.collect()))
         .build()
@@ -260,9 +280,8 @@ async fn a_state_deletion_failure_after_teardown_is_returned() -> TestResult {
         RuleMode::MatchAny,
         [&drop_database, &stopped(0)]
     );
-    let error = match env_down(&project.ctx).await {
-        Ok(_) => return Err("state deletion succeeded".into()),
-        Err(error) => error,
+    let Err(error) = env_down(&project.ctx).await else {
+        return Err("state deletion succeeded".into());
     };
     assert_eq!(error.code(), "AWS_FAILED");
     let message = error.to_string();
@@ -511,6 +530,88 @@ async fn environment_status_is_ready_only_when_ecs_and_the_target_are_ready() ->
 
     assert!(status.ready);
     assert_eq!((described.num_calls(), healthy.num_calls()), (1, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn env_restart_reports_the_forced_deployment_that_rolled_it_back() -> TestResult {
+    let mut project = Project::new()?;
+    project.ctx.s3 = mock_client!(
+        aws_sdk_s3,
+        RuleMode::MatchAny,
+        [&state("env/pr-38.tfstate", ENV_STATE)]
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let sequence = Arc::clone(&calls);
+    let described = mock!(aws_sdk_ecs::Client::describe_services)
+        .match_requests(|request| request.services() == ["portal-pr-38"])
+        .then_output(move || {
+            let call = sequence.fetch_add(1, Ordering::SeqCst);
+            let service = if call == 0 {
+                // Before the forced deployment, the previous one is PRIMARY.
+                identified_service(&[(
+                    "ecs-svc/old",
+                    ("PRIMARY", OLD, DeploymentRolloutState::Completed),
+                )])
+            } else {
+                // The forced deployment fails; the circuit breaker keeps the
+                // previous deployment PRIMARY.
+                identified_service(&[
+                    (
+                        "ecs-svc/old",
+                        ("PRIMARY", OLD, DeploymentRolloutState::Completed),
+                    ),
+                    (
+                        "ecs-svc/new",
+                        ("INACTIVE", NEW, DeploymentRolloutState::Failed),
+                    ),
+                ])
+            };
+            DescribeServicesOutput::builder().services(service).build()
+        });
+    let updated = mock!(aws_sdk_ecs::Client::update_service).then_output(|| {
+        let service = identified_service(&[
+            (
+                "ecs-svc/old",
+                ("PRIMARY", OLD, DeploymentRolloutState::Completed),
+            ),
+            (
+                "ecs-svc/new",
+                ("ACTIVE", NEW, DeploymentRolloutState::InProgress),
+            ),
+        ]);
+        UpdateServiceOutput::builder().service(service).build()
+    });
+    project.ctx.ecs = mock_client!(aws_sdk_ecs, RuleMode::MatchAny, [&described, &updated]);
+    let healthy = mock!(aws_sdk_elasticloadbalancingv2::Client::describe_target_health)
+        .match_requests(|request| request.target_group_arn() == Some("arn:targetgroup/bs-1"))
+        .then_output(|| {
+            let health = TargetHealth::builder()
+                .state(TargetHealthStateEnum::Healthy)
+                .build();
+            let target = TargetHealthDescription::builder()
+                .target_health(health)
+                .build();
+            DescribeTargetHealthOutput::builder()
+                .target_health_descriptions(target)
+                .build()
+        });
+    project.ctx.elb = mock_client!(
+        aws_sdk_elasticloadbalancingv2,
+        RuleMode::MatchAny,
+        [&healthy]
+    );
+
+    let result = env_restart(&project.ctx).await;
+    // The forced deployment is `ecs-svc/new`: waiting for the previous one to
+    // stay PRIMARY would report success while the forced deployment failed.
+    let error = result.err().ok_or("the restart reported success")?;
+    assert_eq!(error.code(), "AWS_FAILED");
+    assert!(
+        error.to_string().contains("tasks failed to start"),
+        "{error}"
+    );
+    assert_eq!((described.num_calls(), updated.num_calls()), (2, 1));
     Ok(())
 }
 

@@ -4,12 +4,13 @@
 
 ## Commands
 
-`setup` discovers prerequisites without deployment settings; `check` and `verify` run offline. Project-local commands also bypass deployment settings and Terraform. Other commands validate deployment settings. Terraform 1.17.2 is required except for `init`, `setup`, `doctor`, standalone `check --release-archive`, and project-local commands (`verify` checks the version itself and records a mismatch in the report). Discovery checks Terraform when that stage is reached.
+`setup` discovers prerequisites without deployment settings; `check` and `verify` run offline. Project-local commands also bypass deployment settings and Terraform. Other commands validate deployment settings. Terraform 1.17.2 is required except for `init`, `setup`, `upgrade`, `doctor`, standalone `check --release-archive`, and project-local commands (`verify` checks the version itself and records a mismatch in the report). Discovery checks Terraform when that stage is reached.
 
 | Command | Options | Approval | Result |
 |---|---|---:|---|
 | `setup` | `--aws-cli PATH`, `--profile NAME` | No | Read-only ordered discovery; one next action and resumable argv. Ready means run `doctor`, not deployed. |
 | `init --output DIR` | required | No | Render project; destination must be new. Writes `environments/<environment>.env`. |
+| `upgrade` | `--apply` optional | No | Diff CLI-managed `infra/` and `.github/` files against `.backstage-aws/manifest.json`. `--apply` writes updates for unmodified CLI-managed files and refreshes the manifest, preserving local edits (`conflicts`). Offline, no AWS credentials; a project without a manifest is exit 3. |
 | `verify` | `--report FILE`, `--runtime`, `--postgres-bin DIR` (requires `--runtime`), `--plan`, `--source DIR` | No | Local HTML report plus JSON. Cargo fmt/check/clippy/test from the CLI source checkout, then Terraform 1.17.2 fmt/init/validate/test on the generated stacks. See below. |
 | `check` | `--app`, `--runtime`, `--postgres-bin DIR` (requires `--runtime`), `--release-archive FILE` | No | Offline Terraform validation/tests; optionally build the app, rehearse native PostgreSQL/app behavior, or smoke-test a release archive. See below. |
 | `doctor` | — | No | Check Terraform, the selected container engine (Docker Buildx or Podman), Git, AWS identity/account, GitHub admin access. No changes. |
@@ -21,11 +22,12 @@
 | `env down` | — | Yes | Remove namespace service, database, Terraform state. Repeatable after interruption. |
 | `env list` | — | No | List account namespaces. |
 | `env status` | — | No | Report namespace address, image, readiness. |
+| `env restart` | — | Yes | Force a new ECS deployment for the namespace without Terraform; wait for the rollout and a healthy target. Use after updating OAuth or plugin secrets. |
 | `secrets set-identity` | `--file FILE` optional | Yes | Store OAuth JSON `{"clientId":"…","clientSecret":"…"}`; otherwise read `BACKSTAGE_AWS_OAUTH_CLIENT_ID` and `BACKSTAGE_AWS_OAUTH_CLIENT_SECRET`. Values not printed. |
 | `db rotate-password` | — | Yes | Rotate application DB password; restart every environment (brief connection errors possible). Never prints/logs/passes password as argument. |
 | `db dump` | `--file FILE` optional | Yes | Run VPC `pg_dump`; save custom dump to a unique `backups/<namespace>/<timestamp>-<operation-id>.dump` key. Optional `--file` downloads it to a new owner-only local file; existing files are never overwritten. |
 | `publish` | — | Yes | Create GitHub repository if needed; push to `main`. |
-| `up` | `--seed-file DUMP`, `--identity-file FILE` optional | Yes | First install: doctor, bootstrap, base, optional seed, optional identity setup, environment deploy, publish. Configure identity before deployment when GitHub sign-in is enabled. |
+| `up` | `--seed-file DUMP`, `--identity-file FILE`, `--plan` optional | Yes | First install: doctor, bootstrap, base, optional seed, optional identity setup, environment deploy, publish. `--plan` prints the planned steps and monthly cost drivers without mutating AWS. Configure identity before deployment when GitHub sign-in is enabled. |
 
 ## Project-local commands
 
@@ -48,13 +50,13 @@ backstage-aws [--container-engine docker|podman] dev [--port N] [--no-install] [
 
 ## Output and exit codes
 
-`--help` and `--version` are plain text; parsed commands and parse errors write one newline-terminated JSON envelope to stdout. Step events and child-process output go to stderr. Exit codes: `0` success, `2` invalid input, `3` approval/precondition/setup blocked, `4` tool/API/GitHub/state/database failure, `5` remote work continues after timeout. The envelope fields, error codes, and retryability are [documented here](output-and-errors.md). Remote AWS/GitHub mutations require `--approve` (or `BACKSTAGE_AWS_APPROVE=true`); local project commands such as `init`, `plugin`, `config`, and `dev` do not. After a successful `env up`, step timings append to `$GITHUB_STEP_SUMMARY` when set.
+`--help` and `--version` are plain text; parsed commands and parse errors write one newline-terminated JSON envelope to stdout, or concise human-readable text with `--output human` / `BACKSTAGE_AWS_OUTPUT=human`. Step events and child-process output go to stderr. Exit codes: `0` success, `2` invalid input, `3` approval/precondition/setup blocked, `4` tool/API/GitHub/state/database failure, `5` remote work continues after timeout. The envelope fields, error codes, and retryability are [documented here](output-and-errors.md). Remote AWS/GitHub mutations require `--approve` (or `BACKSTAGE_AWS_APPROVE=true`); local project commands such as `init`, `plugin`, `config`, and `dev` do not. After a successful `env up`, step timings append to `$GITHUB_STEP_SUMMARY` when set.
 
 ```sh
 backstage-aws --project ./portal env up --namespace pr-42 --pull-request 42 --approve
 ```
 
-CI loads `environments/<environment>.env` and assumes the bootstrap role via GitHub OIDC. No GitHub deployment Environments are used or required; see [OIDC troubleshooting](../troubleshooting.md#github-oidc-and-permissions).
+CI loads `environments/<environment>.env` and assumes the bootstrap role via GitHub OIDC. The generated workflows run in the `preview` and `production` GitHub Environments, and the role's trust binds the repository and the environment used at bootstrap; see [OIDC troubleshooting](../troubleshooting.md#github-oidc-and-permissions).
 
 ## Local verification report
 

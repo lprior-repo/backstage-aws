@@ -1,6 +1,5 @@
-# Deploys `main` to production. It does nothing until production exists:
-# `backstage-aws bootstrap --environment production` writes
-# `environments/production.env`, and committing that file switches this on.
+# Deploys `main` to production after validation passes. It does nothing until
+# `environments/production.env` is committed.
 name: Deploy production environment
 on:
   push:
@@ -8,15 +7,27 @@ on:
   workflow_dispatch:
     inputs:
       image_digest:
-        description: Optional image digest to deploy
+        description: Optional image digest (sha256:...) to deploy (or verify during promotion)
         required: false
         type: string
-permissions:
-  contents: read
+      source_image_uri:
+        description: Optional preview/staging ECR image URI (repo@sha256:...) to promote into production ECR
+        required: false
+        type: string
+permissions: {}
 jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/validate.yml
+    permissions:
+      contents: read
+
   deploy:
+    needs: validate
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    environment: production
     concurrency:
       group: backstage-production-deploy
       cancel-in-progress: false
@@ -25,6 +36,7 @@ jobs:
       id-token: write
     env:
       IMAGE_DIGEST: ${{ inputs.image_digest }}
+      SOURCE_IMAGE_URI: ${{ inputs.source_image_uri }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,13 +52,85 @@ jobs:
         if: steps.production.outputs.exists
         with:
           environment: production
-      # The production role accepts runs on `main` only.
-      - uses: aws-actions/configure-aws-credentials@cabfdba3510de1431bac9dba27511d97497fc100 # v4.3.1
+      # The production role accepts runs targeting the protected `production`
+      # GitHub Environment only (exact StringEquals OIDC sub match).
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         if: steps.production.outputs.exists
         with:
           role-to-assume: ${{ env.BACKSTAGE_AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.BACKSTAGE_AWS_AWS_REGION }}
           allowed-account-ids: ${{ env.BACKSTAGE_AWS_AWS_ACCOUNT_ID }}
           role-session-name: backstage-production-${{ github.run_id }}
-      - if: steps.production.outputs.exists
-        run: backstage-aws env up --scan --approve ${IMAGE_DIGEST:+--digest="$IMAGE_DIGEST"}
+      - name: Promote verified image digest to production ECR
+        id: promote
+        if: steps.production.outputs.exists && inputs.source_image_uri != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest_re='^sha256:[0-9a-f]{64}$'
+          uri_re='^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(\.cn)?/[a-z0-9._/-]+(@sha256:[0-9a-f]{64})?$'
+
+          if ! [[ "$SOURCE_IMAGE_URI" =~ $uri_re ]]; then
+            echo "::error::source_image_uri must be an AWS ECR repository URI (optionally pinned with @sha256:...)."
+            exit 1
+          fi
+
+          if [[ "$SOURCE_IMAGE_URI" == *@sha256:* ]]; then
+            expected_digest="${SOURCE_IMAGE_URI##*@}"
+            source_ref="$SOURCE_IMAGE_URI"
+            if [[ -n "$IMAGE_DIGEST" && "$IMAGE_DIGEST" != "$expected_digest" ]]; then
+              echo "::error::image_digest ($IMAGE_DIGEST) does not match digest in source_image_uri ($expected_digest)."
+              exit 1
+            fi
+          else
+            if ! [[ "$IMAGE_DIGEST" =~ $digest_re ]]; then
+              echo "::error::source_image_uri must include @sha256:<64 hex> or be paired with a valid image_digest."
+              exit 1
+            fi
+            expected_digest="$IMAGE_DIGEST"
+            source_ref="${SOURCE_IMAGE_URI}@${expected_digest}"
+          fi
+
+          source_registry="${source_ref%%/*}"
+          source_region="$(printf '%s' "$source_registry" | sed -E 's/^[0-9]{12}\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com(\.cn)?$/\1/')"
+          target_registry="${BACKSTAGE_AWS_AWS_ACCOUNT_ID}.dkr.ecr.${BACKSTAGE_AWS_AWS_REGION}.amazonaws.com"
+          target_repo_name="${BACKSTAGE_AWS_NAME}/portal"
+          target_repo="${target_registry}/${target_repo_name}"
+          promote_tag="promoted-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          aws ecr get-login-password --region "$source_region" \
+            | docker login --username AWS --password-stdin "$source_registry"
+          if [[ "$target_registry" != "$source_registry" ]]; then
+            aws ecr get-login-password --region "$BACKSTAGE_AWS_AWS_REGION" \
+              | docker login --username AWS --password-stdin "$target_registry"
+          fi
+
+          docker buildx imagetools create \
+            --tag "${target_repo}:${promote_tag}" \
+            "$source_ref"
+
+          promoted_digest="$(aws ecr describe-images \
+            --region "$BACKSTAGE_AWS_AWS_REGION" \
+            --repository-name "$target_repo_name" \
+            --image-ids "imageTag=${promote_tag}" \
+            --query 'imageDetails[0].imageDigest' \
+            --output text)"
+
+          if [[ "$promoted_digest" != "$expected_digest" ]]; then
+            echo "::error::Promoted digest ($promoted_digest) does not match expected digest ($expected_digest)."
+            exit 1
+          fi
+
+          echo "digest=${promoted_digest}" >> "$GITHUB_OUTPUT"
+      - name: Deploy production environment
+        if: steps.production.outputs.exists
+        env:
+          DEPLOY_DIGEST: ${{ steps.promote.outputs.digest || inputs.image_digest }}
+        run: backstage-aws env up --scan --approve ${DEPLOY_DIGEST:+--digest="$DEPLOY_DIGEST"}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: production-errored-tfstate-${{ github.run_id }}
+          path: "**/errored.tfstate"
+          if-no-files-found: ignore
+          retention-days: 3

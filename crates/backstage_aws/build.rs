@@ -28,6 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .build();
     for entry in entries {
         let entry = entry?;
+        println!("cargo:rerun-if-changed={}", entry.path().display());
         let target = staged.join(entry.path().strip_prefix(&source)?);
         match entry.file_type() {
             Some(kind) if kind.is_dir() => fs::create_dir_all(&target)?,

@@ -21,7 +21,7 @@ pub mod terraform;
 mod verify;
 use crate::{
     cli::{Cli, command_name},
-    ctx::{Ctx, print_failure, print_success},
+    ctx::{Ctx, OutputFormat, print_failure, print_success},
     error::{Error, Result},
 };
 use aws_config::BehaviorVersion;
@@ -43,27 +43,33 @@ pub async fn run_cli() -> ExitCode {
                     ExitCode::from(4)
                 };
             }
-            return output_failure("unknown", &Error::invalid_input(error.to_string()));
+            return output_failure(
+                "unknown",
+                &Error::invalid_input(error.to_string()),
+                OutputFormat::from_env(),
+            );
         }
     };
+    let format = cli.output_format.unwrap_or_else(OutputFormat::from_env);
     let name = command_name(&cli.command);
     match Box::pin(run(cli)).await {
-        Ok(result) => match print_success(name, result) {
+        Ok(result) => match print_success(name, result, format) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => ExitCode::from(error.exit_code()),
         },
-        Err(error) => output_failure(name, &error),
+        Err(error) => output_failure(name, &error, format),
     }
 }
 
-fn output_failure(command: &str, error: &Error) -> ExitCode {
-    match print_failure(command, error) {
+fn output_failure(command: &str, error: &Error, format: OutputFormat) -> ExitCode {
+    match print_failure(command, error, format) {
         Ok(()) => ExitCode::from(error.exit_code()),
         Err(_) => ExitCode::from(4),
     }
 }
 
-async fn run(cli: Cli) -> Result<serde_json::Value> {
+async fn run(mut cli: Cli) -> Result<serde_json::Value> {
+    cli.settings.load_project_env_defaults()?;
     if let cli::Command::Setup(args) = &cli.command {
         return onboarding::run(&cli.settings, args).await;
     }
@@ -98,17 +104,37 @@ async fn run(cli: Cli) -> Result<serde_json::Value> {
         return cli::project_command(&cli.settings, &cli.command).await;
     }
     let settings = cli.settings.validate()?;
+    if let cli::Command::Init { output } = &cli.command {
+        // Offline: renders the embedded template without loading AWS config or credentials.
+        let rendered = template::render_template(&settings, output)?;
+        return serde_json::to_value(rendered)
+            .map_err(|error| Error::state_failed(error.to_string()));
+    }
+    if let cli::Command::Upgrade { apply } = &cli.command {
+        // Offline: compares and updates CLI-managed template files without AWS credentials.
+        let upgraded = template::upgrade(&settings, &settings.settings.project, *apply)?;
+        return serde_json::to_value(upgraded)
+            .map_err(|error| Error::state_failed(error.to_string()));
+    }
+    if let cli::Command::Up {
+        seed_file,
+        identity_file,
+        plan: true,
+    } = &cli.command
+    {
+        // Offline: read-only execution plan without AWS credentials.
+        let planned = ops::up::plan(&settings, seed_file.as_deref(), identity_file.as_deref());
+        return serde_json::to_value(planned)
+            .map_err(|error| Error::state_failed(error.to_string()));
+    }
     let region = aws_config::Region::new(settings.settings.aws_region.clone());
     let shared = aws_config::defaults(BehaviorVersion::latest())
         .region(region)
         .load()
         .await;
     let ctx = Ctx::new(settings, &shared);
-    // `init` needs no Terraform and `doctor` reports on it itself.
-    if !matches!(
-        &cli.command,
-        cli::Command::Init { .. } | cli::Command::Doctor
-    ) {
+    // `doctor` reports on Terraform itself.
+    if !matches!(&cli.command, cli::Command::Doctor) {
         terraform::verify_version(&ctx.terraform).await?;
     }
     cli::dispatch(&ctx, &cli.command).await

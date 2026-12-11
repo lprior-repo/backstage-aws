@@ -3,8 +3,8 @@ on:
   pull_request:
   push:
     branches: [main]
-permissions:
-  contents: read
+  workflow_call:
+permissions: {}
 concurrency:
   group: validate-${{ github.ref }}
   cancel-in-progress: true

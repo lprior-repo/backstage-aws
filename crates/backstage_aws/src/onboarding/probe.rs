@@ -24,73 +24,64 @@ const OUTPUT_LIMIT: usize = 1_048_576;
 
 pub(super) async fn collect(settings: &Settings, args: &SetupArgs) -> Result<Vec<Check>> {
     let mut checks = Vec::new();
+    collect_aws(settings, args, &mut checks).await?;
+    collect_local(settings, &mut checks).await?;
+    Ok(checks)
+}
+
+async fn collect_aws(settings: &Settings, args: &SetupArgs, checks: &mut Vec<Check>) -> Result<()> {
     let version = match aws::version(&args.aws_cli).await? {
         Ok(version) => version,
-        Err(error) => return Ok(vec![error]),
+        Err(check) => {
+            checks.push(check);
+            return Ok(());
+        }
     };
     checks.push(version);
     let (credentials, account) =
         match aws::identity(&args.aws_cli, args.profile.as_deref(), settings).await? {
             Ok(result) => result,
-            Err(check) => return Ok(append(checks, check)),
+            Err(check) => {
+                checks.push(check);
+                return Ok(());
+            }
         };
     checks.push(credentials);
     let account = match account {
         Ok(check) => check,
-        Err(check) => return Ok(append(checks, check)),
-    };
-    checks.push(account);
-    let organization =
-        match account::organization(&args.aws_cli, args.profile.as_deref(), settings).await? {
-            Ok(check) => check,
-            Err(check) => return Ok(append(checks, check)),
-        };
-    checks.push(organization);
-    collect_deployment(settings, checks).await
-}
-
-async fn collect_deployment(settings: &Settings, mut checks: Vec<Check>) -> Result<Vec<Check>> {
-    let validated = match settings.clone().validate() {
-        Ok(validated) => validated,
-        Err(error) => {
-            return Ok(append(
-                checks,
-                action_required(
-                    Stage::DeploymentSettings,
-                    format!("Deployment settings are invalid: {error}"),
-                ),
-            ));
+        Err(check) => {
+            checks.push(check);
+            return Ok(());
         }
     };
-    if validated.settings.allowed_ingress_cidrs.is_empty() {
-        return Ok(append(
-            checks,
-            action_required(
-                Stage::DeploymentSettings,
-                "At least one allowed ingress CIDR is required for the base deployment.",
-            ),
-        ));
+    checks.push(account);
+    match account::organization(&args.aws_cli, args.profile.as_deref(), settings).await? {
+        Ok(check) | Err(check) => checks.push(check),
     }
-    checks.push(verified(
-        Stage::DeploymentSettings,
-        "Deployment settings validated.",
-    ));
-
-    let project = match local::project(&settings.project)? {
-        Ok(check) => check,
-        Err(check) => return Ok(append(checks, check)),
-    };
-    checks.push(project);
-    match local::tools(settings).await? {
-        Ok(check) => checks.push(check),
-        Err(check) => return Ok(append(checks, check)),
-    }
-    Ok(checks)
+    Ok(())
 }
 
-fn append(mut checks: Vec<Check>, check: Check) -> Vec<Check> {
-    checks.push(check);
-    checks
+async fn collect_local(settings: &Settings, checks: &mut Vec<Check>) -> Result<()> {
+    let deployment_check = match settings.clone().validate() {
+        Ok(validated) if validated.settings.allowed_ingress_cidrs.is_empty() => action_required(
+            Stage::DeploymentSettings,
+            "At least one allowed ingress CIDR is required for the base deployment.",
+        ),
+        Ok(_) => verified(Stage::DeploymentSettings, "Deployment settings validated."),
+        Err(error) => action_required(
+            Stage::DeploymentSettings,
+            format!("Deployment settings are invalid: {error}"),
+        ),
+    };
+    checks.push(deployment_check);
+
+    match local::project(&settings.project)? {
+        Ok(check) | Err(check) => checks.push(check),
+    }
+    match local::tools(settings).await? {
+        Ok(check) | Err(check) => checks.push(check),
+    }
+    Ok(())
 }
 
 fn verified(stage: Stage, detail: impl Into<String>) -> Check {

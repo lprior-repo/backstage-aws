@@ -7,6 +7,12 @@
       "Resource": "*"
     },
     {
+      "Sid": "ReadBaseSsmOutputs",
+      "Effect": "Allow",
+      "Action": "ssm:GetParameter",
+      "Resource": ${jsonencode(ssm_base_parameter_arn)}
+    },
+    {
       "Effect": "Allow",
       "Action": [
         "ecr:BatchCheckLayerAvailability",

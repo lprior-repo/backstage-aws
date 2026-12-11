@@ -86,10 +86,10 @@ pub(super) async fn tools(
         }
         Err(error) => return Err(error),
     };
-    if terraform_version != "1.17.2" {
+    if !crate::terraform::is_supported_version(&terraform_version) {
         return Ok(Err(action_required(
             super::Stage::LocalTools,
-            format!("Terraform 1.17.2 is required; found {terraform_version}."),
+            format!("Terraform >= 1.17.2 (< 1.18.0) is required; found {terraform_version}."),
         )));
     }
     let engine = settings.container_engine;

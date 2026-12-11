@@ -1023,7 +1023,13 @@ mod tests {
     use super::{
         EXPECTED_RESTORE, canonical_project, supported_postgres_version, validate_restored_records,
     };
-    use std::{fs, path::Path, process::Command};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn postgres_version_is_supported_only_when_major_is_sixteen() {
@@ -1045,9 +1051,9 @@ mod tests {
         assert!(validate_restored_records("seed|alpha|one\nseed|beta|two\n").is_err());
     }
 
-    fn relative_from_cwd(path: &Path) -> std::path::PathBuf {
-        let cwd = std::env::current_dir().expect("cwd");
-        let path = path.canonicalize().expect("project");
+    fn relative_from_cwd(path: &Path) -> std::io::Result<PathBuf> {
+        let cwd = std::env::current_dir()?;
+        let path = path.canonicalize()?;
         let cwd_parts: Vec<_> = cwd.components().collect();
         let path_parts: Vec<_> = path.components().collect();
         let shared = cwd_parts
@@ -1055,22 +1061,22 @@ mod tests {
             .zip(path_parts.iter())
             .take_while(|(left, right)| left == right)
             .count();
-        let mut relative = std::path::PathBuf::new();
+        let mut relative = PathBuf::new();
         for _ in 0..cwd_parts.len().saturating_sub(shared) {
             relative.push("..");
         }
         for component in path_parts.into_iter().skip(shared) {
             relative.push(component.as_os_str());
         }
-        relative
+        Ok(relative)
     }
 
     #[test]
-    fn a_relative_project_bundle_extracts_from_the_app_directory() {
-        let project = tempfile::tempdir().expect("project");
+    fn a_relative_project_bundle_extracts_from_the_app_directory() -> TestResult {
+        let project = tempfile::tempdir()?;
         let dist = project.path().join("app/packages/backend/dist");
-        fs::create_dir_all(&dist).expect("dist");
-        fs::write(project.path().join("marker.txt"), b"backend-marker").expect("marker");
+        fs::create_dir_all(&dist)?;
+        fs::write(project.path().join("marker.txt"), b"backend-marker")?;
         let archive = dist.join("bundle.tar.gz");
         let packed = Command::new("tar")
             .arg("-czf")
@@ -1078,28 +1084,27 @@ mod tests {
             .arg("-C")
             .arg(project.path())
             .arg("marker.txt")
-            .status()
-            .expect("tar create");
+            .status()?;
         assert!(packed.success());
 
-        let relative = relative_from_cwd(project.path());
+        let relative = relative_from_cwd(project.path())?;
         assert!(relative.is_relative());
-        let rooted = canonical_project(&relative).expect("canonical project");
+        let rooted = canonical_project(&relative)?;
         let bundle = rooted.join("app/packages/backend/dist/bundle.tar.gz");
         assert!(bundle.is_absolute());
-        let destination = tempfile::tempdir().expect("destination");
+        let destination = tempfile::tempdir()?;
         let extracted = Command::new("tar")
             .current_dir(rooted.join("app"))
             .arg("-xzf")
             .arg(&bundle)
             .arg("-C")
             .arg(destination.path())
-            .status()
-            .expect("tar extract");
+            .status()?;
         assert!(extracted.success());
         assert_eq!(
-            fs::read(destination.path().join("marker.txt")).expect("extracted"),
+            fs::read(destination.path().join("marker.txt"))?,
             b"backend-marker"
         );
+        Ok(())
     }
 }

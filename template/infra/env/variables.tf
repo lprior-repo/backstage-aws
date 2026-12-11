@@ -75,6 +75,16 @@ variable "spot" {
   description = "Run on Fargate Spot: about a third of the price, and AWS may replace a task at two minutes' notice."
 }
 
+variable "cpu_architecture" {
+  type        = string
+  default     = "X86_64"
+  description = "Fargate CPU architecture: X86_64 (default) or ARM64 (Graviton, ~20% lower compute cost)."
+  validation {
+    condition     = contains(["X86_64", "ARM64"], var.cpu_architecture)
+    error_message = "cpu_architecture must be X86_64 or ARM64."
+  }
+}
+
 variable "auth_mode" {
   type    = string
   default = "guest"
@@ -89,6 +99,16 @@ variable "database_name" {
   validation {
     condition     = can(regex("^[a-z][a-z0-9_]{0,30}$", var.database_name)) && !contains(["seed", "postgres", "template0", "template1"], var.database_name)
     error_message = "Invalid or reserved database identifier."
+  }
+}
+
+variable "database_pool_max" {
+  type        = number
+  default     = 5
+  description = "Knex connection pool size the Backstage backend opens against the application database."
+  validation {
+    condition     = var.database_pool_max >= 1 && var.database_pool_max <= 100 && floor(var.database_pool_max) == var.database_pool_max
+    error_message = "Database pool max must be an integer from 1 to 100."
   }
 }
 

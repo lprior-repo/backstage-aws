@@ -1,4 +1,4 @@
-//! Per-namespace environments: up, down, list, status.
+//! Per-namespace environments: up, down, list, status, restart.
 use crate::{
     ctx::{Ctx, StepTiming, poll, step, write_summary_to},
     db,
@@ -6,7 +6,7 @@ use crate::{
     github,
     terraform::{self, Stack, output_str},
 };
-use aws_sdk_ecs::types::{DeploymentRolloutState, Service};
+use aws_sdk_ecs::types::{Deployment, DeploymentRolloutState, Service};
 mod readiness;
 use readiness::{NetworkProbe, Readiness, any_healthy, decide, network_probe, service_steady};
 use serde::Serialize;
@@ -20,6 +20,7 @@ const HEALTH_POLLS: u32 = 100;
 const MAX_LIST_PAGES: u32 = 1000;
 /// `terraform destroy` validates its variables but never deploys the image.
 const NO_IMAGE: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+const ENV_ALLOW_PRODUCTION_DESTROY: &str = "BACKSTAGE_AWS_ALLOW_PRODUCTION_DESTROY";
 
 #[derive(Serialize)]
 pub(crate) struct EnvUpResult {
@@ -52,6 +53,14 @@ pub(crate) struct EnvStatusResult {
     ready: bool,
     network_probe: NetworkProbe,
 }
+#[derive(Serialize)]
+pub(crate) struct EnvRestartResult {
+    namespace: String,
+    url: String,
+    service: String,
+    timings: Vec<StepTiming>,
+    network_probe: NetworkProbe,
+}
 
 pub(crate) async fn env_up(ctx: &Ctx, digest: Option<&str>, scan: bool) -> Result<EnvUpResult> {
     ctx.require_approval()?;
@@ -69,19 +78,26 @@ pub(crate) async fn env_up(ctx: &Ctx, digest: Option<&str>, scan: bool) -> Resul
         step("image.build", image),
         step("database.clone", db::clone_database(ctx))
     );
-    let (image, build_timing) = image?;
-    timings.extend([build_timing, database?.1]);
-    if scan {
-        timings.push(step("image.scan", super::scan(ctx, &image)).await?.1);
+    let outcome: Result<(String, Value, NetworkProbe)> = async {
+        let (image, build_timing) = image?;
+        timings.push(build_timing);
+        timings.push(database?.1);
+        if scan {
+            timings.push(step("image.scan", super::scan(ctx, &image)).await?.1);
+        }
+        let vars = ctx.settings.env_tfvars(&image);
+        let apply = terraform::apply(ctx, Stack::Env, &vars);
+        timings.push(step("terraform.apply", apply).await?.1);
+        let outputs = terraform::required_outputs(ctx, Stack::Env).await?;
+        timings.push(step("ecs.rollout", wait_rollout(ctx, &outputs)).await?.1);
+        timings.push(step("alb.healthy", wait_healthy(ctx, &outputs)).await?.1);
+        let network_probe = probe(ctx, &outputs).await;
+        Ok((image, outputs, network_probe))
     }
-    let vars = ctx.settings.env_tfvars(&image);
-    let apply = terraform::apply(ctx, Stack::Env, &vars);
-    timings.push(step("terraform.apply", apply).await?.1);
-    let outputs = terraform::required_outputs(ctx, Stack::Env).await?;
-    timings.push(step("ecs.rollout", wait_rollout(ctx, &outputs)).await?.1);
-    timings.push(step("alb.healthy", wait_healthy(ctx, &outputs)).await?.1);
-    let network_probe = probe(ctx, &outputs).await;
-    write_summary_to(ctx.summary_path.as_deref(), &timings)?;
+    .await;
+    let summary_write = write_summary_to(ctx.summary_path.as_deref(), &timings);
+    let (image, outputs, network_probe) = outcome?;
+    summary_write?;
     let url = output_str(&outputs, "url")?.to_owned();
     let seconds = started.elapsed().as_secs();
     let text = format!(
@@ -104,8 +120,21 @@ pub(crate) async fn env_up(ctx: &Ctx, digest: Option<&str>, scan: bool) -> Resul
 
 /// Removes the environment. Every step is safe to repeat, so an interrupted
 /// teardown is finished by running the command again.
+fn guard_production_destroy(namespace: &str, allow_env: Option<&str>) -> Result<()> {
+    if namespace == "production" && allow_env != Some("true") {
+        return Err(Error::precondition_failed(format!(
+            "refusing to destroy the `production` namespace; set {ENV_ALLOW_PRODUCTION_DESTROY}=true to confirm"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) async fn env_down(ctx: &Ctx) -> Result<EnvDownResult> {
     ctx.require_approval()?;
+    guard_production_destroy(
+        &ctx.settings.namespace,
+        std::env::var(ENV_ALLOW_PRODUCTION_DESTROY).ok().as_deref(),
+    )?;
     let state = terraform::outputs(ctx, Stack::Env).await?;
     if let Some(outputs) = &state {
         // Destroy first so no task is connected when the database is dropped.
@@ -181,6 +210,76 @@ pub(crate) async fn env_status(ctx: &Ctx) -> Result<EnvStatusResult> {
     })
 }
 
+/// Forces a new ECS deployment for the target namespace and waits for the
+/// rollout and load balancer target health to settle.
+pub(crate) async fn env_restart(ctx: &Ctx) -> Result<EnvRestartResult> {
+    ctx.require_approval()?;
+    let outputs = terraform::required_outputs(ctx, Stack::Env).await?;
+    let cluster = output_str(&outputs, "ecs_cluster_name")?;
+    let service = output_str(&outputs, "ecs_service_name")?.to_owned();
+    let mut timings = Vec::with_capacity(3);
+    let (deployment_id, deploy_timing) = Box::pin(step("ecs.force-deployment", async {
+        let previous = describe_service(ctx, &outputs)
+            .await?
+            .deployments()
+            .iter()
+            .find(|one| one.status() == Some("PRIMARY"))
+            .and_then(Deployment::id)
+            .map(str::to_owned);
+        let updated = ctx
+            .ecs
+            .update_service()
+            .cluster(cluster)
+            .service(&service)
+            .force_new_deployment(true)
+            .send()
+            .await
+            .map_err(|error| Error::aws_failed("ecs", "UpdateService", error.to_string()))?;
+        // The update response still reports the previous deployment as
+        // PRIMARY; the forced one is ACTIVE while it rolls out, or already
+        // PRIMARY if it finished inside the response.
+        let id = updated.service().and_then(|svc| {
+            let deployments = svc.deployments();
+            let forced = |status: &str| {
+                deployments.iter().find(|one| {
+                    one.status() == Some(status)
+                        && one.id().is_some_and(|id| previous.as_deref() != Some(id))
+                })
+            };
+            forced("ACTIVE")
+                .or_else(|| forced("PRIMARY"))
+                .or_else(|| {
+                    deployments
+                        .iter()
+                        .find(|one| one.id().is_some_and(|id| previous.as_deref() != Some(id)))
+                })
+                .and_then(Deployment::id)
+                .map(str::to_owned)
+        });
+        Ok(id)
+    }))
+    .await?;
+    timings.push(deploy_timing);
+    timings.push(
+        step(
+            "ecs.rollout",
+            wait_rollout_deployment(ctx, &outputs, deployment_id.as_deref()),
+        )
+        .await?
+        .1,
+    );
+    timings.push(step("alb.healthy", wait_healthy(ctx, &outputs)).await?.1);
+    let network_probe = probe(ctx, &outputs).await;
+    write_summary_to(ctx.summary_path.as_deref(), &timings)?;
+    Ok(EnvRestartResult {
+        namespace: ctx.settings.namespace.clone(),
+        url: output_str(&outputs, "url")?.to_owned(),
+        service,
+        timings,
+        network_probe,
+    })
+}
+
 /// Older state may lack the load balancer outputs; the probe is then skipped.
 async fn probe(ctx: &Ctx, outputs: &Value) -> NetworkProbe {
     let text = |key: &str| {
@@ -211,9 +310,23 @@ async fn describe_service(ctx: &Ctx, outputs: &Value) -> Result<Service> {
 }
 
 async fn wait_rollout(ctx: &Ctx, outputs: &Value) -> Result<()> {
+    wait_rollout_deployment(ctx, outputs, None).await
+}
+
+async fn wait_rollout_deployment(
+    ctx: &Ctx,
+    outputs: &Value,
+    expected_deployment: Option<&str>,
+) -> Result<()> {
     let expected = output_str(outputs, "task_definition_arn")?;
     let service = output_str(outputs, "ecs_service_name")?;
-    let probe = || async { rollout(&describe_service(ctx, outputs).await?, expected) };
+    let probe = || async {
+        rollout_for(
+            &describe_service(ctx, outputs).await?,
+            expected,
+            expected_deployment,
+        )
+    };
     poll(
         "ECS deployment",
         service,
@@ -224,17 +337,20 @@ async fn wait_rollout(ctx: &Ctx, outputs: &Value) -> Result<()> {
     .await
 }
 
+#[cfg(test)]
+fn rollout(service: &Service, expected: &str) -> Result<Option<()>> {
+    rollout_for(service, expected, None)
+}
+
 /// Whether the deployment of `expected` has finished. The deployment circuit
 /// breaker rolls a failed deployment back by deploying the previous task
 /// definition, so a different primary task definition is a failure too.
-fn rollout(service: &Service, expected: &str) -> Result<Option<()>> {
+fn rollout_for(
+    service: &Service,
+    expected: &str,
+    expected_deployment: Option<&str>,
+) -> Result<Option<()>> {
     let deployments = service.deployments();
-    let Some(primary) = deployments
-        .iter()
-        .find(|one| one.status() == Some("PRIMARY"))
-    else {
-        return Ok(None);
-    };
     let failed = |reason: &str| {
         Error::aws_failed(
             "ecs",
@@ -242,6 +358,25 @@ fn rollout(service: &Service, expected: &str) -> Result<Option<()>> {
             format!("{reason}; see the service events and the task logs"),
         )
     };
+    if let Some(id) = expected_deployment
+        && let Some(target) = deployments.iter().find(|one| one.id() == Some(id))
+        && matches!(target.rollout_state(), Some(DeploymentRolloutState::Failed))
+    {
+        return Err(failed(
+            target
+                .rollout_state_reason()
+                .map_or_else(|| "the deployment failed", |reason| reason),
+        ));
+    }
+    let Some(primary) = deployments
+        .iter()
+        .find(|one| one.status() == Some("PRIMARY"))
+    else {
+        return Ok(None);
+    };
+    if expected_deployment.is_some_and(|id| primary.id() != Some(id)) {
+        return Ok(None);
+    }
     if primary.task_definition() != Some(expected) {
         return Err(failed("the deployment was rolled back"));
     }

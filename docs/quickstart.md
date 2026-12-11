@@ -70,7 +70,7 @@ set -a
 set +a
 ```
 
-The generated file contains non-secret settings. Source only this trusted file. Keep `AWS_PROFILE` and `GITHUB_TOKEN` exported in the shell; reload the settings file in any new shell. The output directory must not exist before `init` runs.
+The generated file contains non-secret settings. Source only this trusted file; the CLI also loads it as defaults when run from the project directory (without executing it — flags and already-exported values win). Keep `AWS_PROFILE` and `GITHUB_TOKEN` exported in the shell; reload the settings file in any new shell. The output directory must not exist before `init` runs.
 
 ## 5. Follow the guided setup
 
@@ -86,10 +86,11 @@ After CIDR validation, the probe order is AWS CLI v2, credentials/profile, targe
 
 ```sh
 backstage-aws check
+backstage-aws up --plan
 backstage-aws up --approve
 ```
 
-`check` validates Terraform offline; it does not test AWS. `up --approve` authorizes immediate remote changes and charges, without a confirmation prompt. It runs the first-install sequence: doctor, bootstrap, base, optional seed/sign-in setup, environment deployment and repository publish. It builds the initial image locally, so Docker Engine with Buildx, or Podman (`--container-engine podman`), must work. The default environment is `preview`; the default sign-in mode is guest. Review the settings and [architecture](concepts.md) before approving.
+`check` validates Terraform offline; it does not test AWS. `up --plan` prints the planned steps and monthly cost drivers without mutating AWS; review it before approving. `up --approve` authorizes immediate remote changes and charges, without a confirmation prompt. It runs the first-install sequence: doctor, bootstrap, base, optional seed/sign-in setup, environment deployment and repository publish. It builds the initial image locally, so Docker Engine with Buildx, or Podman (`--container-engine podman`), must work. The default environment is `preview`; the default sign-in mode is guest. Review the settings and [architecture](concepts.md) before approving.
 
 The budget threshold defaults to $100 only when a budget email is configured; it is an alert, not a cap. Shared resources remain billable after preview environments are removed.
 

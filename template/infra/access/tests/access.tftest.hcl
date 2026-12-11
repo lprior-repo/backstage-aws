@@ -83,9 +83,19 @@ run "default_access_cannot_enable_dns_or_account_controls" {
   assert {
     condition = one([
       for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Resource
-      if try(statement.Sid, "") == "CreateWorkloadBoundary"
-    ]) == "arn:aws:iam::123456789012:policy/portal-workload-boundary"
-    error_message = "Bootstrap must be able to create the workload boundary."
+      if try(statement.Sid, "") == "ReadWorkloadBoundary"
+      ]) == "arn:aws:iam::123456789012:policy/portal-workload-boundary" && !contains(flatten([
+        for statement in jsondecode(aws_ssoadmin_permission_set_inline_policy.provisioner.inline_policy).Statement : statement.Action
+        if try(statement.Sid, "") == "ReadWorkloadBoundary"
+    ]), "iam:CreatePolicy")
+    error_message = "The provisioner may only read the owner-managed workload boundary, never create or edit it."
+  }
+  assert {
+    condition = contains(one([
+      for statement in jsondecode(aws_iam_policy.workload_boundary.policy).Statement : statement.Resource
+      if try(statement.Sid, "") == "NamedWorkloadCapabilities"
+    ]), "arn:aws:logs:us-east-1:123456789012:log-group:/backstage/portal/*:log-stream:*") && length(aws_iam_policy.workload_boundary.policy) < 6144
+    error_message = "Owner-managed workload boundary must allow project log streams and fit under AWS's 6,144-char managed policy limit."
   }
   assert {
     condition = !contains(one([

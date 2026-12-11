@@ -10,7 +10,7 @@ pub mod up;
 pub(crate) use build::build;
 pub(crate) use doctor::doctor;
 pub(crate) use dump::dump;
-pub(crate) use env::{env_down, env_list, env_status, env_up};
+pub(crate) use env::{env_down, env_list, env_restart, env_status, env_up};
 pub(crate) use publish::publish;
 pub(crate) use rotate::rotate_password;
 pub(crate) use scan::scan;

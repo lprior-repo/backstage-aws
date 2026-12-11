@@ -77,6 +77,16 @@ async fn build_with_engine(
     })
 }
 
+/// The image platform for the configured CPU architecture: Graviton tasks
+/// run ARM64 images, Intel tasks run amd64 ones.
+fn platform(architecture: &str) -> &'static str {
+    if architecture == "ARM64" {
+        "linux/arm64"
+    } else {
+        "linux/amd64"
+    }
+}
+
 async fn publish_with_buildx(
     ctx: &Ctx,
     docker: &OsStr,
@@ -88,18 +98,24 @@ async fn publish_with_buildx(
     login(ctx, repository, docker).await?;
     // ECR needs OCI image manifests for the cache, and a plain image manifest
     // (no provenance index) so the pushed digest can be scanned and deployed.
-    let cache = format!("type=registry,ref={repository}:buildcache");
+    let namespace = &ctx.settings.namespace;
+    let namespace_cache = format!("type=registry,ref={repository}:buildcache-{namespace}");
+    let shared_cache = format!("type=registry,ref={repository}:buildcache");
     let args = [
         "buildx",
         "build",
         "--builder=backstage-aws",
-        "--platform=linux/amd64",
+        &format!(
+            "--platform={}",
+            platform(&ctx.settings.settings.cpu_architecture)
+        ),
         "--file=packages/backend/Dockerfile",
         "--provenance=false",
         "--push",
         &format!("--tag={repository}:{image_tag}"),
-        &format!("--cache-from={cache}"),
-        &format!("--cache-to={cache},mode=max,image-manifest=true,oci-mediatypes=true"),
+        &format!("--cache-from={namespace_cache}"),
+        &format!("--cache-from={shared_cache}"),
+        &format!("--cache-to={namespace_cache},mode=max,image-manifest=true,oci-mediatypes=true"),
         ".",
     ];
     process::run(docker, &args, app, None, Duration::from_mins(45)).await
@@ -120,7 +136,10 @@ async fn publish_with_podman(
     let reference = format!("{repository}:{image_tag}");
     let build = [
         "build",
-        "--platform=linux/amd64",
+        &format!(
+            "--platform={}",
+            platform(&ctx.settings.settings.cpu_architecture)
+        ),
         "--file=packages/backend/Dockerfile",
         &format!("--tag={reference}"),
         ".",
@@ -247,7 +266,7 @@ fn unix_seconds() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_with_engine, ensure_builder, validate_digest};
+    use super::{build_with_engine, ensure_builder, platform, validate_digest};
     use crate::container::ContainerEngine;
     use aws_sdk_ecr::{
         operation::{
@@ -388,7 +407,7 @@ mod tests {
             [
                 "buildx ls --format {{.Name}}",
                 "buildx inspect --builder backstage-aws --bootstrap",
-                "buildx build --builder=backstage-aws --platform=linux/amd64 --file=packages/backend/Dockerfile --provenance=false --push --tag=123456789012.dkr.ecr.us-east-1.amazonaws.com/portal-images:release-1 --cache-from=type=registry,ref=123456789012.dkr.ecr.us-east-1.amazonaws.com/portal-images:buildcache --cache-to=type=registry,ref=123456789012.dkr.ecr.us-east-1.amazonaws.com/portal-images:buildcache,mode=max,image-manifest=true,oci-mediatypes=true ."
+                "buildx build --builder=backstage-aws --platform=linux/amd64 --file=packages/backend/Dockerfile --provenance=false --push --tag=123456789012.dkr.ecr.us-east-1.amazonaws.com/portal-images:release-1 --cache-from=type=registry,ref=123456789012.dkr.ecr.us-east-1.amazonaws.com/portal-images:buildcache-pr-38 --cache-from=type=registry,ref=123456789012.dkr.ecr.us-east-1.amazonaws.com/portal-images:buildcache --cache-to=type=registry,ref=123456789012.dkr.ecr.us-east-1.amazonaws.com/portal-images:buildcache-pr-38,mode=max,image-manifest=true,oci-mediatypes=true ."
             ]
         );
         let login = fs::read_to_string(temp.path().join("login.stdin"))?;
@@ -585,5 +604,11 @@ mod tests {
         ] {
             assert!(validate_digest(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_image_platform_follows_the_cpu_architecture() {
+        assert_eq!(platform("X86_64"), "linux/amd64");
+        assert_eq!(platform("ARM64"), "linux/arm64");
     }
 }

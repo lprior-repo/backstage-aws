@@ -135,6 +135,24 @@ pub(crate) async fn run_terraform_step(terraform: &Path, dir: &Path, args: &[&st
 }
 
 pub(crate) async fn run_app_step(corepack: &OsStr, app_dir: &Path, args: &[&str]) -> Result<()> {
+    let vendored = app_dir.join(".yarn/releases/yarn-4.13.0.cjs");
+    if corepack == OsStr::new("corepack")
+        && vendored.is_file()
+        && let Some(yarn_args) = args.strip_prefix(&["yarn"])
+    {
+        let mut cmd_args: Vec<&OsStr> = Vec::with_capacity(yarn_args.len().saturating_add(1));
+        cmd_args.push(vendored.as_os_str());
+        cmd_args.extend(yarn_args.iter().map(OsStr::new));
+        return process::run_with_env(
+            OsStr::new("node"),
+            &cmd_args,
+            app_dir,
+            None,
+            APP_LIMIT,
+            &[("NODE_OPTIONS", NODE_OPTIONS)],
+        )
+        .await;
+    }
     process::run_with_env(
         corepack,
         args,

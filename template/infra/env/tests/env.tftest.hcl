@@ -57,9 +57,9 @@ run "guest_mode_is_fast_and_digest_pinned" {
   assert {
     condition = {
       for item in jsondecode(aws_ecs_task_definition.env.container_definitions)[0].environment : item.name => item.value
-      if contains(["POSTGRES_DB", "APP_BASE_URL", "BACKEND_BASE_URL"], item.name)
-    } == { POSTGRES_DB = "pr_38", APP_BASE_URL = "https://pr-38.example.com", BACKEND_BASE_URL = "https://pr-38.example.com" }
-    error_message = "Database name and base URLs follow the namespace."
+      if contains(["POSTGRES_DB", "POSTGRES_POOL_MAX", "APP_BASE_URL", "BACKEND_BASE_URL"], item.name)
+    } == { POSTGRES_DB = "pr_38", POSTGRES_POOL_MAX = "5", APP_BASE_URL = "https://pr-38.example.com", BACKEND_BASE_URL = "https://pr-38.example.com" }
+    error_message = "Database name, pool size, and base URLs follow the namespace."
   }
   assert {
     condition     = one(aws_ecs_service.env.capacity_provider_strategy).capacity_provider == "FARGATE" && one(aws_ecs_service.env.network_configuration).assign_public_ip
@@ -168,5 +168,16 @@ run "domain_free_environment_uses_http_and_an_internal_hostname" {
   assert {
     condition     = output.url == "http://pr-38.backstage.internal" && output.load_balancer_dns_name == "test-123.us-east-1.elb.amazonaws.com"
     error_message = "Outputs expose the http URL and the load balancer DNS name."
+  }
+}
+
+run "database_pool_max_overrides_the_default" {
+  command = plan
+  variables {
+    database_pool_max = 20
+  }
+  assert {
+    condition     = one([for item in jsondecode(aws_ecs_task_definition.env.container_definitions)[0].environment : item.value if item.name == "POSTGRES_POOL_MAX"]) == "20"
+    error_message = "The database_pool_max variable must reach the backend environment."
   }
 }

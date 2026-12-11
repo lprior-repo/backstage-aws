@@ -6,7 +6,7 @@ Every successful `backstage-aws` command exits 0 and prints one JSON document. E
 
 ## Set up and publish
 
-1. For a fresh generated project, set the required `BACKSTAGE_AWS_*` project/account/DNS/repository settings and AWS credentials for the preview account. Review the generated files before running:
+1. For a fresh generated project, set the required `BACKSTAGE_AWS_*` project/account/DNS/repository settings and AWS credentials for the preview account. Review the generated files before running; `up --plan` prints the planned steps and monthly cost drivers without mutating AWS:
 
    ```sh
    GITHUB_TOKEN="$(gh auth token)" backstage-aws up --approve
@@ -25,7 +25,7 @@ Every successful `backstage-aws` command exits 0 and prints one JSON document. E
 
 ## Deploy and inspect a PR
 
-3. The generated `preview.yml` deploys same-repository PRs on opened, synchronize, and reopened events. It checks out the PR merge revision, loads `environments/preview.env`, assumes `<name>-github-deploy` through GitHub OIDC, and runs `env up --approve`. On close, a `pull_request_target` job checks out only the base branch and runs `env down`; it does not execute PR code. Both jobs serialize by PR without cancelling active operations. Fork PRs are excluded; no GitHub Deployment Environment is used.
+3. The generated `preview.yml` deploys same-repository PRs on opened, synchronize, and reopened events. The up job checks out the PR merge revision, extracts the trusted `environments/preview.env` from the base branch (so a PR cannot redirect role ARNs or account settings before OIDC assumption), assumes `<name>-github-deploy` through GitHub OIDC in the `preview` GitHub Environment, and runs `env up --approve`, commenting the URL on the PR. On close, a `pull_request_target` job checks out only the base branch, loads the repository's `environments/preview.env`, and runs `env down` in the same `preview` Environment; it does not execute PR code. The role trusts `repo:<owner>/<repo>:environment:preview`. Both jobs serialize by PR without cancelling active operations. Fork PRs are excluded.
 4. To list active namespaces and inspect PR 42:
 
    ```sh

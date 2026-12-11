@@ -1,5 +1,5 @@
 use crate::{
-    ctx::Ctx,
+    ctx::{Ctx, OutputFormat},
     error::{Error, Result},
     settings::Settings,
 };
@@ -38,9 +38,12 @@ pub(crate) fn check_request<'a>(
     name = "backstage-aws",
     version,
     about = "Backstage on AWS Fargate: shared infrastructure once, an environment per pull request",
-    long_about = "Runs Backstage on AWS Fargate with Terraform, and gives every pull request its own environment. Settings come from flags or BACKSTAGE_AWS_* environment variables; a project keeps them in environments/<environment>.env. No command prompts. Every command writes exactly one JSON document to stdout (only --help and --version print plain text); progress and child output go to stderr. Commands that change anything need --approve. Exit codes: 0 success, 2 invalid input, 3 blocked or approval required, 4 tool or API failure, 5 remote work continues after timeout."
+    long_about = "Runs Backstage on AWS Fargate with Terraform, and gives every pull request its own environment. Settings come from flags or BACKSTAGE_AWS_* environment variables; a project keeps them in environments/<environment>.env. No command prompts. Every command writes one JSON document by default (or concise text with --output human / BACKSTAGE_AWS_OUTPUT=human); progress and child output go to stderr. Commands that change anything need --approve. Exit codes: 0 success, 2 invalid input, 3 blocked or approval required, 4 tool or API failure, 5 remote work continues after timeout."
 )]
 pub(crate) struct Cli {
+    /// Output format for stdout (`json` or `human`; also controlled by `BACKSTAGE_AWS_OUTPUT`).
+    #[arg(long = "output", value_enum)]
+    pub(crate) output_format: Option<OutputFormat>,
     #[command(flatten)]
     pub(crate) settings: Settings,
     #[command(subcommand)]
@@ -58,6 +61,14 @@ pub(crate) enum Command {
         /// The directory to create.
         #[arg(long)]
         output: PathBuf,
+    },
+    #[command(
+        about = "Diff or apply upgrades to CLI-managed infra/ and .github/ files using .backstage-aws/manifest.json."
+    )]
+    Upgrade {
+        /// Write updates for unmodified CLI-managed files and refresh the manifest.
+        #[arg(long)]
+        apply: bool,
     },
     #[command(
         about = "Write a local HTML report of offline Cargo and Terraform checks. Does not call AWS or apply.",
@@ -105,7 +116,10 @@ pub(crate) enum Command {
         #[arg(long)]
         tag: Option<String>,
     },
-    #[command(subcommand, about = "Create, remove, list and inspect environments.")]
+    #[command(
+        subcommand,
+        about = "Create, remove, restart, list and inspect environments."
+    )]
     Env(EnvCommand),
     #[command(subcommand, about = "Store secrets the portal reads.")]
     Secrets(SecretsCommand),
@@ -123,6 +137,9 @@ pub(crate) enum Command {
         /// GitHub sign-in credentials, stored once the base stack exists.
         #[arg(long)]
         identity_file: Option<PathBuf>,
+        /// Print a read-only plan of steps and monthly cost drivers without mutating AWS.
+        #[arg(long)]
+        plan: bool,
     },
     #[command(
         subcommand,
@@ -136,7 +153,7 @@ pub(crate) enum Command {
     Config(ConfigCommand),
     #[command(
         about = "Run Backstage on this machine: local PostgreSQL, dev config and `yarn start`, no AWS.",
-        long_about = "Starts PostgreSQL 16 in Docker Compose with a persistent project-local volume, writes app-config.local.yaml from the example if missing, installs dependencies if needed, and runs the dev server at http://localhost:3000 until Ctrl-C. Needs Node 24.22.1 and Docker Engine with Compose. Stops and removes its containers on exit, preserving database data unless --reset is used. Prints one JSON document when it exits."
+        long_about = "Starts PostgreSQL 16 in Docker Compose with a persistent project-local volume, writes app-config.local.yaml from the example if missing, installs dependencies if needed, and runs the dev server at http://localhost:3000 until Ctrl-C. Needs Node 24.x (>= 24.22.1) and Docker Engine with Compose. Stops and removes its containers on exit, preserving database data unless --reset is used. Prints one JSON document when it exits."
     )]
     Dev(crate::dev::DevArgs),
 }
@@ -163,6 +180,11 @@ pub(crate) enum EnvCommand {
     List,
     #[command(about = "Report the namespace's address, image, and whether it is ready.")]
     Status,
+    #[command(
+        about = "Force a new ECS deployment for the namespace and wait until it is ready.",
+        long_about = "Requires --approve. Forces a new deployment of the namespace's ECS service without running Terraform, then waits for the rollout to complete and the load balancer to report a healthy target. Use after updating OAuth or plugin secrets."
+    )]
+    Restart,
 }
 #[derive(Subcommand, Clone, Debug)]
 pub(crate) enum SecretsCommand {
@@ -267,6 +289,7 @@ pub(crate) const fn command_name(command: &Command) -> &'static str {
     match command {
         Command::Setup(_) => "setup",
         Command::Init { .. } => "init",
+        Command::Upgrade { .. } => "upgrade",
         Command::Verify(_) => "verify",
         Command::Check { .. } => "check",
         Command::Doctor => "doctor",
@@ -278,6 +301,7 @@ pub(crate) const fn command_name(command: &Command) -> &'static str {
         Command::Env(EnvCommand::Down) => "env down",
         Command::Env(EnvCommand::List) => "env list",
         Command::Env(EnvCommand::Status) => "env status",
+        Command::Env(EnvCommand::Restart) => "env restart",
         Command::Secrets(SecretsCommand::SetIdentity { .. }) => "secrets set-identity",
         Command::Db(DbCommand::RotatePassword) => "db rotate-password",
         Command::Db(DbCommand::Dump { .. }) => "db dump",
@@ -296,6 +320,11 @@ pub(crate) async fn dispatch(ctx: &Ctx, command: &Command) -> Result<Value> {
     match command {
         Command::Setup(args) => crate::onboarding::run(&ctx.settings.settings, args).await,
         Command::Init { output } => value(crate::template::render_template(&ctx.settings, output)?),
+        Command::Upgrade { apply } => value(crate::template::upgrade(
+            &ctx.settings,
+            &ctx.project_dir,
+            *apply,
+        )?),
         Command::Verify(_) => Err(Error::state_failed(
             "verify is handled before AWS clients are created",
         )),
@@ -328,6 +357,7 @@ pub(crate) async fn dispatch(ctx: &Ctx, command: &Command) -> Result<Value> {
         Command::Env(EnvCommand::Down) => value(ops::env_down(ctx).await?),
         Command::Env(EnvCommand::List) => value(ops::env_list(ctx).await?),
         Command::Env(EnvCommand::Status) => value(ops::env_status(ctx).await?),
+        Command::Env(EnvCommand::Restart) => value(Box::pin(ops::env_restart(ctx)).await?),
         Command::Secrets(SecretsCommand::SetIdentity { file }) => {
             value(ops::set_identity(ctx, file.as_deref()).await?)
         }
@@ -340,6 +370,16 @@ pub(crate) async fn dispatch(ctx: &Ctx, command: &Command) -> Result<Value> {
         Command::Up {
             seed_file,
             identity_file,
+            plan: true,
+        } => value(ops::up::plan(
+            &ctx.settings,
+            seed_file.as_deref(),
+            identity_file.as_deref(),
+        )),
+        Command::Up {
+            seed_file,
+            identity_file,
+            plan: false,
         } => {
             let up = ops::up(ctx, seed_file.as_deref(), identity_file.as_deref());
             value(Box::pin(up).await?)

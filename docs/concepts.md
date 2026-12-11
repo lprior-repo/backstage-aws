@@ -25,8 +25,8 @@ flowchart LR
 
 | Stack | Lifetime | Owns |
 |---|---|---|
-| `access` | Owner-managed account setup | Scoped IAM Identity Center provisioner permission set |
-| `bootstrap` | Account | State/KMS, GitHub OIDC role, workload boundary policy, optional account baseline and budget |
+| `access` | Owner-managed account setup | Scoped IAM Identity Center provisioner permission set and the owner-controlled workload boundary policy |
+| `bootstrap` | Account | State/KMS, GitHub OIDC role, optional account baseline and budget |
 | `base` | Shared | VPC, ALB/TLS/DNS, ECS, ECR, RDS, secrets, seed/dump storage and admin tasks |
 | `env` | Namespace | Target group, listener rule, log group, task definition and service |
 
@@ -39,6 +39,8 @@ Shared state is stored in `<name>-<account>-<region>-tfstate`, with keys `bootst
 Each stack keeps its IAM permission, trust, and resource policies in `policies/*.json.tftpl`. Terraform supplies explicit inputs through `templatefile`, validates the rendered JSON with `jsondecode`, and compacts it with `jsonencode`. Keep policy structure in the template; encode substitutions with `jsonencode` so strings and lists retain their JSON types.
 
 Review permission changes in source and in a saved Terraform plan: actions, resources, principals, and conditions must all remain scoped. Apply owner-managed access changes through the `access` stack; use `backstage-aws` for bootstrap and deployment. Do not patch live IAM policies independently of their Terraform source. AWS inline-policy resources remain where already used; external JSON source does not require changing their attachment model.
+
+The workload boundary policy `<name>-workload-boundary` is created and evolved by the owner-managed `access` stack. Bootstrap and base only reference it by name or ARN; the provisioner permission set can only read it (`ReadWorkloadBoundary`) and may not publish a new version or edit its own capability policies (`NoBoundaryPolicyEditing`).
 
 ## Names and data
 
@@ -63,12 +65,12 @@ The under-five-minute preview target is unmeasured and excludes GitHub queue tim
 ## Boundaries and defaults
 
 - **Accounts:** Keep preview and production in separate accounts. Namespaces share an application database role and base secrets; they are not tenant isolation.
-- **AWS identity:** Workflows use OIDC with audience `sts.amazonaws.com`; preview trust is for the repository's pull-request subjects, production trust is for `main`. No GitHub deployment Environments are used.
+- **AWS identity:** Workflows use OIDC with audience `sts.amazonaws.com`; the deploy role's trust subject is `repo:<owner>/<repo>:environment:<environment>`, and the generated workflows run in the matching `preview` or `production` GitHub Environment.
 - **App identity:** Preview defaults to guest sign-in; production defaults to GitHub sign-in. Neither flow has been live-verified.
 - **Network:** No NAT gateways by default. App tasks receive public IPs, but their security group accepts inbound traffic only from the ALB; the ALB is restricted to configured IPv4 CIDRs. RDS stays isolated. `fck-nat` or managed NAT gateways are optional and add cost.
 - **Capacity:** One 1-vCPU/2-GB task per namespace; Spot is the default except production. Shared RDS defaults to `db.t4g.micro`, 20-GB gp3 storage and no Multi-AZ standby. This is a low-cost, non-HA default.
 - **Budget:** The $100 monthly threshold is an alert, not a spending cap. A budget is not created unless a budget email is configured. Shared resources remain billable with no previews.
 - **Recovery:** RDS automated backups/PITR retain seven days. State and seed/dump objects are versioned and encrypted; configured recovery paths have not been live-tested and are not a tested disaster-recovery service.
-- **Settings:** The shell or CI loads non-secret `environments/*.env` settings; the CLI reads flags and environment variables, not the files directly. Keep secrets out of settings files.
+- **Settings:** The CLI safely loads non-secret `BACKSTAGE_AWS_*` defaults from the project's `environments/<environment>.env` when present (no shell execution; flags and already-set variables win); generated workflows load the same file. Keep secrets out of settings files.
 
 [Quickstart](quickstart.md) · [Prerequisites](prerequisites.md) · [Settings](reference/settings.md) · [Backup and restore](guides/backup-and-restore.md).

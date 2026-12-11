@@ -35,6 +35,10 @@ const ENV_HOSTNAME: &str = "BACKSTAGE_AWS_HOSTNAME";
 const ENV_NAMESPACE: &str = "BACKSTAGE_AWS_NAMESPACE";
 const ENV_AUTH_MODE: &str = "BACKSTAGE_AWS_AUTH_MODE";
 const ENV_SPOT: &str = "BACKSTAGE_AWS_SPOT";
+const ENV_CPU_ARCHITECTURE: &str = "BACKSTAGE_AWS_CPU_ARCHITECTURE";
+const ENV_DATABASE_POOL_MAX: &str = "BACKSTAGE_AWS_DATABASE_POOL_MAX";
+const ENV_SKIP_FINAL_SNAPSHOT: &str = "BACKSTAGE_AWS_SKIP_FINAL_SNAPSHOT";
+const ENV_FINAL_SNAPSHOT_IDENTIFIER: &str = "BACKSTAGE_AWS_FINAL_SNAPSHOT_IDENTIFIER";
 #[derive(Args, Clone, Debug)]
 pub(crate) struct Settings {
     /// The project directory that `init` created.
@@ -102,11 +106,23 @@ pub(crate) struct Settings {
     /// Have `bootstrap` secure the account: `CloudTrail`, password policy, S3 public-access block.
     #[arg(long, env=ENV_BASELINE, default_value_t=true, action=clap::ArgAction::Set, global=true)]
     pub(crate) account_baseline: bool,
+    /// Destroy the database without keeping a final snapshot.
+    #[arg(long, env=ENV_SKIP_FINAL_SNAPSHOT, default_value_t=false, action=clap::ArgAction::Set, global=true)]
+    pub(crate) skip_final_snapshot: bool,
+    /// Name of the final snapshot when the database is destroyed; empty takes `<name>-final`.
+    #[arg(long, env=ENV_FINAL_SNAPSHOT_IDENTIFIER, default_value="", global=true)]
+    pub(crate) final_snapshot_identifier: String,
     #[command(flatten)]
     pub(crate) network: NetworkSettings,
     /// Tasks per environment, 1 to 4.
     #[arg(long, env=ENV_DESIRED_COUNT, default_value_t=1, global=true)]
     pub(crate) desired_count: u8,
+    /// Fargate CPU architecture: `X86_64` or `ARM64` (Graviton, about 20% cheaper).
+    #[arg(long, env=ENV_CPU_ARCHITECTURE, default_value="X86_64", global=true)]
+    pub(crate) cpu_architecture: String,
+    /// Connections per task's database pool, 1 to 100.
+    #[arg(long, env=ENV_DATABASE_POOL_MAX, default_value_t=5, global=true)]
+    pub(crate) database_pool_max: u16,
     /// `env up --scan` fails when the image has more high-severity findings than this.
     #[arg(long, env=ENV_MAX_HIGH, default_value_t=0, global=true)]
     pub(crate) max_high_findings: u32,
@@ -184,3 +200,107 @@ mod derived;
 #[cfg(test)]
 mod tests;
 mod validation;
+
+impl Settings {
+    /// Safely loads `BACKSTAGE_AWS_*` defaults from `<project>/environments/<environment>.env`
+    /// when present, without executing shell code or overwriting flags/env vars already set.
+    pub(crate) fn load_project_env_defaults(&mut self) -> crate::error::Result<()> {
+        let env_path = self
+            .project
+            .join("environments")
+            .join(format!("{}.env", self.environment));
+        let content = match std::fs::read_to_string(&env_path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(crate::error::Error::state_failed(format!(
+                    "cannot read {}: {error}",
+                    env_path.display()
+                )));
+            }
+        };
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let line = line.strip_prefix("export ").map_or(line, str::trim);
+            let Some((key, raw_value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = unquote_env_value(raw_value.trim());
+            self.apply_env_default(key.trim(), &value);
+        }
+        Ok(())
+    }
+
+    fn apply_env_default(&mut self, key: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        match key {
+            ENV_NAME if self.name.is_empty() => value.clone_into(&mut self.name),
+            ENV_ACCOUNT if self.aws_account_id.is_empty() => {
+                value.clone_into(&mut self.aws_account_id);
+            }
+            ENV_REGION if self.aws_region.is_empty() => value.clone_into(&mut self.aws_region),
+            ENV_DOMAIN if self.domain_name.is_empty() => value.clone_into(&mut self.domain_name),
+            ENV_ZONE if self.route53_zone_id.is_empty() => {
+                value.clone_into(&mut self.route53_zone_id);
+            }
+            ENV_REPOSITORY if self.github_repository.is_empty() => {
+                value.clone_into(&mut self.github_repository);
+            }
+            ENV_OWNER if self.owner_github_id.is_empty() => {
+                value.clone_into(&mut self.owner_github_id);
+            }
+            ENV_BUDGET_EMAIL if self.budget_email.is_none() => {
+                self.budget_email = Some(value.to_owned());
+            }
+            ENV_ALERT_EMAIL if self.alert_email.is_none() => {
+                self.alert_email = Some(value.to_owned());
+            }
+            ENV_CIDRS if self.allowed_ingress_cidrs.is_empty() => {
+                self.allowed_ingress_cidrs = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            ENV_OIDC_PROVIDER if self.github_oidc_provider_arn.is_none() => {
+                self.github_oidc_provider_arn = Some(value.to_owned());
+            }
+            ENV_HOSTNAME if self.hostname.is_none() => self.hostname = Some(value.to_owned()),
+            ENV_NAMESPACE if self.namespace.is_none() => self.namespace = Some(value.to_owned()),
+            ENV_AUTH_MODE if self.auth_mode.is_none() => self.auth_mode = Some(value.to_owned()),
+            ENV_SPOT if self.spot.is_none() => {
+                if let Ok(parsed) = value.parse::<bool>() {
+                    self.spot = Some(parsed);
+                }
+            }
+            ENV_PLUGIN_SECRETS if self.plugin_secrets.is_empty() => {
+                self.plugin_secrets = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            ENV_FINAL_SNAPSHOT_IDENTIFIER if self.final_snapshot_identifier.is_empty() => {
+                value.clone_into(&mut self.final_snapshot_identifier);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn unquote_env_value(raw: &str) -> String {
+    if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return inner.replace("'\''", "'");
+    }
+    if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner.to_owned();
+    }
+    raw.to_owned()
+}

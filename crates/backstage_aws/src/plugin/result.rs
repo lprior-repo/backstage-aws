@@ -47,16 +47,36 @@ pub(super) async fn finish(
             }
         }
         if install {
-            process::run_with_env(
-                OsStr::new("corepack"),
-                &["yarn", "install", "--no-immutable"],
-                app,
-                None,
-                Duration::from_mins(45),
-                &[],
-            )
-            .await
-            .map_err(|error| Error::tool_failed("application", format!("yarn install: {error}")))?;
+            let vendored = app.join(".yarn/releases/yarn-4.13.0.cjs");
+            let result = if vendored.is_file() {
+                let yarn_arg = vendored.as_os_str();
+                process::run_with_env(
+                    OsStr::new("node"),
+                    &[
+                        yarn_arg,
+                        OsStr::new("install"),
+                        OsStr::new("--no-immutable"),
+                    ],
+                    app,
+                    None,
+                    Duration::from_mins(45),
+                    &[],
+                )
+                .await
+            } else {
+                process::run_with_env(
+                    OsStr::new("corepack"),
+                    &["yarn", "install", "--no-immutable"],
+                    app,
+                    None,
+                    Duration::from_mins(45),
+                    &[],
+                )
+                .await
+            };
+            result.map_err(|error| {
+                Error::tool_failed("application", format!("yarn install: {error}"))
+            })?;
         }
     }
     let mut next = Vec::new();

@@ -1,7 +1,7 @@
 mock_provider "aws" {
   mock_data "aws_caller_identity" { defaults = { account_id = "123456789012" } }
   mock_data "aws_partition" { defaults = { partition = "aws" } }
-  mock_resource "aws_iam_policy" {
+  mock_data "aws_iam_policy" {
     defaults = { arn = "arn:aws:iam::123456789012:policy/backstage-workload-boundary" }
   }
 }
@@ -20,10 +20,12 @@ run "preview_role_trusts_the_repository_and_nothing_wider" {
   command = apply
   assert {
     condition = jsondecode(aws_iam_role.github_deploy[0].assume_role_policy).Statement[0].Condition == {
-      StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-      StringLike   = { "token.actions.githubusercontent.com:sub" = "repo:example/backstage:*" }
+      StringEquals = {
+        "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+        "token.actions.githubusercontent.com:sub" = "repo:example/backstage:environment:preview"
+      }
     }
-    error_message = "The preview role must accept this repository's runs only, with the STS audience."
+    error_message = "The preview role must require an exact StringEquals OIDC match on this repository's preview environment and the STS audience."
   }
   assert {
     condition = (
@@ -92,11 +94,8 @@ run "preview_role_trusts_the_repository_and_nothing_wider" {
     error_message = "The GitHub deploy role must attach the exact account and project workload permissions boundary."
   }
   assert {
-    condition = contains(one([
-      for statement in jsondecode(aws_iam_policy.workload_boundary.policy).Statement : statement.Resource
-      if try(statement.Sid, "") == "NamedWorkloadCapabilities"
-    ]), "arn:aws:logs:us-east-1:123456789012:log-group:/backstage/backstage/*:log-stream:*")
-    error_message = "The workload boundary must allow this project's log streams, or Fargate cannot create them."
+    condition     = data.aws_iam_policy.workload_boundary.name == "backstage-workload-boundary"
+    error_message = "Bootstrap must reference the owner-managed workload boundary by name."
   }
   assert {
     condition = one([
@@ -117,13 +116,10 @@ run "preview_role_trusts_the_repository_and_nothing_wider" {
   }
   assert {
     condition = one([
-      for statement in jsondecode(aws_iam_policy.workload_boundary.policy).Statement : statement
-      if try(statement.Sid, "") == "DescribeProjectKeys"
-      ]).Action == "kms:DescribeKey" && one([
       for statement in jsondecode(aws_iam_role_policy.github_deploy[0].policy).Statement : statement
       if try(statement.Sid, "") == "DescribeProjectKeysForEncryptedLogGroups"
     ]).Condition.StringEquals["aws:ResourceTag/Project"] == "backstage"
-    error_message = "Encrypted environment log groups require DescribeKey on project keys, in both the deploy role and its boundary."
+    error_message = "Encrypted environment log groups require DescribeKey on project keys in the deploy role."
   }
 }
 
@@ -134,9 +130,11 @@ run "production_role_trusts_the_main_branch_only" {
   }
   assert {
     condition = jsondecode(aws_iam_role.github_deploy[0].assume_role_policy).Statement[0].Condition == {
-      StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-      StringLike   = { "token.actions.githubusercontent.com:sub" = "repo:example/backstage:ref:refs/heads/main" }
+      StringEquals = {
+        "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+        "token.actions.githubusercontent.com:sub" = "repo:example/backstage:environment:production"
+      }
     }
-    error_message = "A pull request must never be able to assume the production role."
+    error_message = "Only workflows targeting the protected production GitHub Environment may assume the production role."
   }
 }

@@ -1,6 +1,6 @@
-# Everything this workflow knows is in three places: the settings file
-# `environments/preview.env`, the pull request number, and one CLI command.
-# Another CI system needs the same three things and nothing else.
+# Everything this workflow knows is in three places: the trusted settings file
+# `environments/preview.env` from the base branch, the pull request number, and
+# one CLI command.
 name: Preview environment
 on:
   pull_request:
@@ -10,15 +10,15 @@ on:
   # out the base branch and never runs code from the pull request.
   pull_request_target:
     types: [closed]
-permissions:
-  contents: read
+permissions: {}
 jobs:
   up:
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
+    environment: preview
     # A newer push waits for the running deployment: cancelling Terraform
     # mid-apply can leave the state locked.
     concurrency:
@@ -32,10 +32,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # Extract environments/preview.env from the trusted base branch so a PR
+      # cannot redirect role ARNs or account settings prior to OIDC assumption.
+      - name: Extract trusted preview settings from base branch
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git show "${BASE_SHA}:environments/preview.env" > "${RUNNER_TEMP}/trusted-preview.env"
       - uses: ./.github/actions/setup-backstage-aws
         with:
-          environment: preview
-      - uses: aws-actions/configure-aws-credentials@cabfdba3510de1431bac9dba27511d97497fc100 # v4.3.1
+          env_file: ${{ runner.temp }}/trusted-preview.env
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with:
           role-to-assume: ${{ env.BACKSTAGE_AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.BACKSTAGE_AWS_AWS_REGION }}
@@ -47,12 +56,21 @@ jobs:
         env:
           BACKSTAGE_AWS_PULL_REQUEST: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: preview-errored-tfstate-pr-${{ github.event.pull_request.number }}
+          path: "**/errored.tfstate"
+          if-no-files-found: ignore
+          retention-days: 3
+
   down:
     if: >-
       github.event_name == 'pull_request_target' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
+    environment: preview
     concurrency:
       group: preview-${{ github.event.pull_request.number }}
       cancel-in-progress: false
@@ -67,7 +85,7 @@ jobs:
       - uses: ./.github/actions/setup-backstage-aws
         with:
           environment: preview
-      - uses: aws-actions/configure-aws-credentials@cabfdba3510de1431bac9dba27511d97497fc100 # v4.3.1
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
         with:
           role-to-assume: ${{ env.BACKSTAGE_AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.BACKSTAGE_AWS_AWS_REGION }}
@@ -77,3 +95,10 @@ jobs:
         env:
           BACKSTAGE_AWS_PULL_REQUEST: ${{ github.event.pull_request.number }}
           GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: preview-down-errored-tfstate-pr-${{ github.event.pull_request.number }}
+          path: "**/errored.tfstate"
+          if-no-files-found: ignore
+          retention-days: 3
