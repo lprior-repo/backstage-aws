@@ -1,0 +1,13 @@
+/dist/
+/target/
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+zz_local_backend_override.tf
+.env
+.env.*

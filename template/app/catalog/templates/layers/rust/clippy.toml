@@ -1,0 +1,2 @@
+# Keep handlers small and explicit.
+too-many-arguments-threshold = 6

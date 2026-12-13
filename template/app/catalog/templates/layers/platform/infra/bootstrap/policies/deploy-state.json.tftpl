@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListStateBucket",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:GetBucketVersioning"],
+      "Resource": ${jsonencode("arn:${partition}:s3:::${state_bucket}")}
+    },
+    {
+      "Sid": "ReadWriteStateAndLocks",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": ${jsonencode("arn:${partition}:s3:::${state_bucket}/*")}
+    },
+    {
+      "Sid": "UseStateKey",
+      "Effect": "Allow",
+      "Action": ["kms:Encrypt", "kms:Decrypt", "kms:GenerateDataKey", "kms:DescribeKey"],
+      "Resource": ${jsonencode(state_key_arn)}
+    }
+  ]
+}

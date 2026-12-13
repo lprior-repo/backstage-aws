@@ -1,0 +1,41 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: ${{ values.name | dump }}
+  description: ${{ values.description | dump }}
+  annotations:
+    github.com/project-slug: ${{ values.repoSlug | dump }}
+    backstage.io/techdocs-ref: dir:.
+    backstage.io/source-template: ${{ values.templateRef | dump }}
+  tags: ${{ values.tags | dump }}
+  links:
+    - url: ${{ ("https://github.com/" + values.repoSlug + "/actions") | dump }}
+      title: Pipelines
+      icon: dashboard
+spec:
+  type: service
+  lifecycle: experimental
+  owner: ${{ values.owner | dump }}
+{%- if values.system %}
+  system: ${{ values.system | dump }}
+{%- endif %}
+{%- if values.providesApi %}
+  providesApis:
+    - ${{ values.name | dump }}
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: ${{ values.name | dump }}
+  description: ${{ ("HTTP API for " + values.name) | dump }}
+  tags: ${{ values.tags | dump }}
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: ${{ values.owner | dump }}
+{%- if values.system %}
+  system: ${{ values.system | dump }}
+{%- endif %}
+  definition:
+    $text: ./openapi.yaml
+{%- endif %}

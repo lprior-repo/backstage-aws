@@ -1,0 +1,47 @@
+# Every same-repository pull request gets its own ephemeral stack (pr-<number>)
+# in the preview account; closing the pull request destroys it. Fork pull
+# requests never receive OIDC credentials.
+name: PR preview
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions: {}
+jobs:
+  package:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed'
+    name: Build preview artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-toolchain
+      - run: make package
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 3
+  deploy:
+    needs: package
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/release-stage.yml
+    with:
+      environment: preview
+      stage: pr-${{ github.event.pull_request.number }}
+  destroy:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action == 'closed'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/release-stage.yml
+    with:
+      environment: preview
+      stage: pr-${{ github.event.pull_request.number }}
+      action: destroy

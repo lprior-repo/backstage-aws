@@ -1,0 +1,10 @@
+[
+ {"method":"GET","path":"/health","status":200,"jsonpath":{"status":"ok"}},
+ {"method":"PUT","path":"/items/e2e-1","body":{"name":" Widget ","description":"blue"},"status":200,"jsonpath":{"name":"Widget","id":"e2e-1"}},
+ {"method":"GET","path":"/items/e2e-1","status":200,"jsonpath":{"description":"blue"}},
+ {"method":"PUT","path":"/items/e2e-1","body":{"name":"  "},"status":422},
+ {"method":"GET","path":"/items/bad%20id","status":400},
+ {"method":"DELETE","path":"/items/e2e-1","status":204},
+ {"method":"GET","path":"/items/e2e-1","status":404},
+ {"method":"POST","path":"/health","status":405}
+]

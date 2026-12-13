@@ -1,0 +1,8 @@
+apiVersion: backstage.io/v1alpha1
+kind: Location
+metadata:
+  name: golden-path-templates
+  description: Platform golden-path software templates.
+spec:
+  targets:
+    - ./rust-lambda-http-api.yaml

@@ -1,0 +1,186 @@
+apiVersion: scaffolder.backstage.io/v1beta3
+kind: Template
+metadata:
+  name: rust-lambda-http-api
+  title: Rust Lambda HTTP API
+  description: >-
+    Production-ready Rust HTTP API on AWS Lambda (Graviton) behind API Gateway
+    HTTP API with a DynamoDB table. Includes serverless.tf Terraform, GitHub
+    OIDC deploy roles, PR preview stacks and main -> preview -> production.
+  tags: [recommended, rust, aws-lambda, api-gateway, dynamodb, serverless]
+  links:
+    - url: https://serverless.tf
+      title: serverless.tf modules
+spec:
+  owner: group:default/platform-operators
+  type: service
+
+  parameters:
+    - title: Service
+      required: [name, description, owner]
+      properties:
+        name:
+          title: Name
+          type: string
+          description: Lowercase letters, digits and hyphens (3-20). Prefixes every AWS resource.
+          pattern: '^[a-z][a-z0-9-]{1,18}[a-z0-9]$'
+          maxLength: 20
+          ui:autofocus: true
+        description:
+          title: Description
+          type: string
+          maxLength: 200
+        owner:
+          title: Owner
+          type: string
+          description: Team that owns and is paged for this service.
+          ui:field: OwnerPicker
+          ui:options:
+            catalogFilter:
+              kind: Group
+        system:
+          title: System
+          type: string
+          description: Optional system this service belongs to.
+          ui:field: EntityPicker
+          ui:options:
+            catalogFilter:
+              kind: System
+    - title: AWS
+      required: [awsRegion, previewAccountId, productionAccountId]
+      properties:
+        awsRegion:
+          title: Region
+          type: string
+          default: us-east-1
+          enum: [us-east-1, us-east-2, us-west-2, eu-west-1, eu-central-1, ap-southeast-2]
+        previewAccountId:
+          title: Preview account ID
+          type: string
+          description: Account for pull-request previews and the shared preview stage.
+          pattern: '^[0-9]{12}$'
+        productionAccountId:
+          title: Production account ID
+          type: string
+          description: Separate account for production.
+          pattern: '^[0-9]{12}$'
+        alarmEmail:
+          title: Production alarm email
+          type: string
+          description: Optional; subscribed to the production alarm topic.
+          format: email
+    - title: Repository
+      required: [repoUrl]
+      properties:
+        repoUrl:
+          title: Repository
+          type: string
+          ui:field: RepoUrlPicker
+          ui:options:
+            allowedHosts: [github.com]
+        protectMain:
+          title: Protect main
+          type: boolean
+          description: Require pull requests and a passing CI check on main (needs a GitHub plan that supports branch protection).
+          default: true
+
+  steps:
+    - id: platform
+      name: Platform baseline (OIDC, pipelines, Terraform modules)
+      action: fetch:template
+      input:
+        url: ./layers/platform
+        copyWithoutTemplating:
+          - .github/workflows/*
+        values: &values
+          name: ${{ parameters.name }}
+          description: ${{ parameters.description }}
+          owner: ${{ parameters.owner }}
+          system: ${{ parameters.system }}
+          awsRegion: ${{ parameters.awsRegion }}
+          previewAccountId: ${{ parameters.previewAccountId }}
+          productionAccountId: ${{ parameters.productionAccountId }}
+          alarmEmail: ${{ parameters.alarmEmail }}
+          repoSlug: ${{ (parameters.repoUrl | parseRepoUrl).owner }}/${{ (parameters.repoUrl | parseRepoUrl).repo }}
+          templateRef: template:default/rust-lambda-http-api
+          templateTitle: Rust Lambda HTTP API
+          ecosystem: cargo
+          providesApi: true
+          tags: [rust, aws-lambda, api-gateway, dynamodb]
+
+    - id: language
+      name: Rust toolchain
+      action: fetch:template
+      input:
+        url: ./layers/rust
+        copyWithoutTemplating:
+          - .github/actions/*
+        values: *values
+
+    - id: pattern
+      name: HTTP API pattern (API Gateway, DynamoDB, OpenAPI, smoke test)
+      action: fetch:template
+      input:
+        url: ./layers/http-api
+        values: *values
+
+    - id: service
+      name: Service code and stack
+      action: fetch:template
+      input:
+        url: ./skeletons/rust-http-api
+        values: *values
+
+    - id: publish
+      name: Publish to GitHub
+      action: publish:github
+      input:
+        repoUrl: ${{ parameters.repoUrl }}
+        description: ${{ parameters.description }}
+        defaultBranch: main
+        repoVisibility: private
+        deleteBranchOnMerge: true
+        allowMergeCommit: false
+        protectDefaultBranch: ${{ parameters.protectMain }}
+        requiredStatusCheckContexts:
+          - Lint, test, package, Terraform
+
+    - id: preview-environment
+      name: GitHub Environment (preview)
+      action: github:environment:create
+      input:
+        repoUrl: ${{ parameters.repoUrl }}
+        name: preview
+
+    - id: production-environment
+      name: GitHub Environment (production, main only)
+      action: github:environment:create
+      input:
+        repoUrl: ${{ parameters.repoUrl }}
+        name: production
+        deploymentBranchPolicy:
+          protected_branches: false
+          custom_branch_policies: true
+        customBranchPolicyNames: [main]
+
+    - id: register
+      name: Register in the catalog
+      action: catalog:register
+      input:
+        repoContentsUrl: ${{ steps.publish.output.repoContentsUrl }}
+        catalogInfoPath: /catalog-info.yaml
+
+  output:
+    links:
+      - title: Repository
+        url: ${{ steps.publish.output.remoteUrl }}
+      - title: Open in catalog
+        icon: catalog
+        entityRef: ${{ steps.register.output.entityRef }}
+    text:
+      - title: Next steps
+        content: |
+          1. Bootstrap each AWS account once with admin credentials:
+             `make bootstrap ENVIRONMENT=preview APPROVE=yes` (then `production`).
+          2. Add required reviewers to the `production` GitHub Environment.
+          3. Merge to `main` to deploy preview, then approve production.

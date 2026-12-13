@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: terraform
+    directories:
+      - /infra/app
+      - /infra/bootstrap
+      - /infra/modules/function
+    schedule:
+      interval: weekly
+    groups:
+      terraform:
+        patterns: ["*"]
+  - package-ecosystem: ${{ values.ecosystem }}
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      dependencies:
+        patterns: ["*"]

@@ -31,7 +31,7 @@ scaffolder:
 
 catalog:
   rules:
-    - allow: [Component, System, API, Resource]
+    - allow: [Component, System, API, Resource, Template]
   locations:
     - type: file
       target: ../../catalog/org.yaml
@@ -39,3 +39,7 @@ catalog:
         - allow: [User, Group]
     - type: file
       target: ../../catalog/entities.yaml
+    - type: file
+      target: ../../catalog/templates/all.yaml
+      rules:
+        - allow: [Template, Location]

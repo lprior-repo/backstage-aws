@@ -1,0 +1,82 @@
+# Reusable: deploy or destroy one stage with short-lived OIDC credentials. The
+# job runs in the GitHub Environment whose name the deploy role's trust policy
+# names (repo:<owner>/<repo>:environment:<environment>), so protection rules on
+# that environment (required reviewers, branch rules) gate every apply.
+name: Release stage
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: preview or production
+        required: true
+        type: string
+      stage:
+        description: preview, production or pr-<number>
+        required: true
+        type: string
+      action:
+        description: deploy or destroy
+        required: false
+        type: string
+        default: deploy
+permissions: {}
+jobs:
+  release:
+    name: ${{ inputs.action }} ${{ inputs.stage }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ steps.result.outputs.url }}
+    concurrency:
+      group: release-${{ inputs.environment }}-${{ inputs.stage }}
+      cancel-in-progress: false
+    env:
+      CI: "true"
+      ENVIRONMENT: ${{ inputs.environment }}
+      STAGE: ${{ inputs.stage }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load deployment settings
+        run: grep -E '^[A-Z][A-Z0-9_]*=' "deploy/${ENVIRONMENT}.env" >> "$GITHUB_ENV"
+      - if: inputs.action == 'deploy'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE_ARN }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: ${{ env.AWS_REGION }}
+      - if: inputs.action == 'deploy'
+        run: make deploy
+      - if: inputs.action == 'deploy'
+        name: Smoke test
+        run: make smoke
+      - if: inputs.action == 'destroy'
+        run: make destroy
+      - id: result
+        name: Summarize
+        if: always()
+        run: |
+          url=""
+          if [[ -f dist/outputs.json ]]; then
+            url="$(jq -r '.url.value // empty' dist/outputs.json)"
+            {
+              echo "### ${{ inputs.action }} \`${STAGE}\` (${ENVIRONMENT})"
+              echo '```json'
+              jq '[to_entries[] | select(.value.sensitive | not) | {(.key): .value.value}] | add' dist/outputs.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "url=${url}" >> "$GITHUB_OUTPUT"

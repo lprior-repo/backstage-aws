@@ -11,6 +11,7 @@
 
 - [Local development](guides/local-development.md) · [Plugins](guides/plugins.md)
 - [Preview environments](guides/preview-environments.md) · [Production](guides/production.md)
+- [Golden-path templates](guides/golden-paths.md)
 - [Secrets](guides/secrets.md) · [Seed database](guides/seed-database.md)
 - [Backup and restore](guides/backup-and-restore.md) · [Teardown](guides/teardown.md)
 - [Using other CI](guides/other-ci.md)
