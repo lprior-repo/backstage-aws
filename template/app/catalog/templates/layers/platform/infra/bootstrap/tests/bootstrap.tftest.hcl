@@ -80,12 +80,20 @@ run "deploy_permissions_are_scoped_to_the_service_prefix" {
   assert {
     condition = alltrue([
       for statement in jsondecode(aws_iam_policy.deploy_services.policy).Statement :
-      statement.Resource == "*" || alltrue([
+      statement.Effect == "Deny" || statement.Resource == "*" || alltrue([
         for resource in flatten([statement.Resource]) :
         strcontains(resource, "orders-") || strcontains(resource, ":apigateway:") || strcontains(resource, ":iam::aws:policy/") || strcontains(resource, ":event-source-mapping:")
       ])
     ])
     error_message = "every scoped deploy statement must name orders-* resources"
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(aws_iam_policy.deploy_services.policy).Statement :
+      statement.Effect == "Deny" && contains(flatten([statement.Resource]), "arn:aws:iam::123456789012:policy/orders-*-deploy-*")
+    ])
+    error_message = "the deploy role must be denied edits to its own policies"
   }
 
   assert {
@@ -117,6 +125,14 @@ run "deploy_permissions_are_scoped_to_the_service_prefix" {
   assert {
     condition     = contains([for statement in jsondecode(aws_iam_policy.boundary.policy).Statement : statement.Sid if statement.Effect == "Deny"], "NoIdentityOrAccountChanges")
     error_message = "workload boundary must deny IAM changes"
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(aws_iam_policy.boundary.policy).Statement :
+      statement.Effect == "Deny" && contains(flatten([statement.Resource]), "arn:aws:s3:::orders-preview-tfstate-123456789012/*") && contains(flatten([statement.Action]), "s3:*")
+    ])
+    error_message = "workload code must never read or write Terraform state (the state bucket also matches <service>-*)"
   }
 }
 

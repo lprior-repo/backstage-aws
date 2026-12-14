@@ -4,5 +4,6 @@ metadata:
   name: golden-path-templates
   description: Platform golden-path software templates.
 spec:
+  type: file
   targets:
     - ./rust-lambda-http-api.yaml

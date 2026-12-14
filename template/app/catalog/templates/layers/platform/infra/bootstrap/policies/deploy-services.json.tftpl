@@ -197,7 +197,14 @@
       "Sid": "ProtectPlatformControls",
       "Effect": "Deny",
       "Action": ["iam:*"],
-      "Resource": [${jsonencode(deploy_role_arn)}, ${jsonencode(boundary_arn)}]
+      "Resource": [
+        ${jsonencode(deploy_role_arn)},
+        ${jsonencode(boundary_arn)},
+        ${jsonencode("arn:${partition}:iam::${account_id}:policy/${service}-*-deploy-*")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:role/${service}-*-deploy")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:policy/${service}-*-boundary")},
+        ${jsonencode("arn:${partition}:iam::${account_id}:oidc-provider/*")}
+      ]
     },
     {
       "Sid": "NeverDropBoundaries",
@@ -219,6 +226,22 @@
         "s3:PutBucketOwnershipControls"
       ],
       "Resource": ${jsonencode("arn:${partition}:s3:::${state_bucket}")}
+    },
+    {
+      "Sid": "NeverTouchStateOfThisOrSiblingServices",
+      "Effect": "Deny",
+      "Action": ["s3:*"],
+      "Resource": [
+        ${jsonencode("arn:${partition}:s3:::${service}-*-tfstate-*")},
+        ${jsonencode("arn:${partition}:s3:::${service}-*-tfstate-*/*")}
+      ],
+      "Condition": { "StringNotEquals": { "aws:PrincipalArn": ${jsonencode(deploy_role_arn)} } }
+    },
+    {
+      "Sid": "StateBucketBootstrapAndVersionsAreAdminOnly",
+      "Effect": "Deny",
+      "Action": ["s3:DeleteObjectVersion", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": ${jsonencode("arn:${partition}:s3:::${state_bucket}/bootstrap/*")}
     }
   ]
 }

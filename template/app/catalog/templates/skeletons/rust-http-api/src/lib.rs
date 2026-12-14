@@ -7,6 +7,7 @@ pub use store::{DynamoStore, Store, StoreError};
 use lambda_http::{
     Body, Error, Request, Response,
     http::{Method, StatusCode, header::CONTENT_TYPE},
+    tracing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,19 @@ struct Problem<'a> {
     error: &'a str,
 }
 
+/// Unwraps a store result, answering 500 (and logging the cause) on failure.
+macro_rules! stored {
+    ($result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::error!(%error, "store operation failed");
+                return problem(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+            }
+        }
+    };
+}
+
 const MAX_NAME: usize = 200;
 const MAX_DESCRIPTION: usize = 2_000;
 
@@ -47,7 +61,7 @@ pub async fn handle<S: Store>(store: &S, request: Request) -> Result<Response<Bo
             let Some(id) = valid_id(id) else {
                 return problem(StatusCode::BAD_REQUEST, "invalid item id");
             };
-            match store.get(id).await? {
+            match stored!(store.get(id).await) {
                 Some(item) => json(StatusCode::OK, &item),
                 None => problem(StatusCode::NOT_FOUND, "item not found"),
             }
@@ -68,14 +82,14 @@ pub async fn handle<S: Store>(store: &S, request: Request) -> Result<Response<Bo
                 name: input.name.trim().to_owned(),
                 description: input.description,
             };
-            store.put(item.clone()).await?;
+            stored!(store.put(item.clone()).await);
             json(StatusCode::OK, &item)
         }
         (Method::DELETE, ["items", id]) => {
             let Some(id) = valid_id(id) else {
                 return problem(StatusCode::BAD_REQUEST, "invalid item id");
             };
-            if store.delete(id).await? {
+            if stored!(store.delete(id).await) {
                 Ok(Response::builder()
                     .status(StatusCode::NO_CONTENT)
                     .body(Body::Empty)?)
@@ -208,6 +222,36 @@ mod tests {
         let bad_id = handle(&store, request(Method::GET, "/items/not%20valid", "")).await?;
         assert_eq!(bad_id.status(), StatusCode::BAD_REQUEST);
         assert!(store.0.lock().await.is_empty());
+        Ok(())
+    }
+
+    struct BrokenStore;
+
+    impl Store for BrokenStore {
+        async fn get(&self, _id: &str) -> Result<Option<Item>, StoreError> {
+            Err(StoreError::Dynamo("boom".into()))
+        }
+        async fn put(&self, _item: Item) -> Result<(), StoreError> {
+            Err(StoreError::Dynamo("boom".into()))
+        }
+        async fn delete(&self, _id: &str) -> Result<bool, StoreError> {
+            Err(StoreError::Dynamo("boom".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn store_failures_become_500_without_leaking_details() -> Result<(), Error> {
+        let get = handle(&BrokenStore, request(Method::GET, "/items/a", "")).await?;
+        let put = handle(
+            &BrokenStore,
+            request(Method::PUT, "/items/a", r#"{"name":"x"}"#),
+        )
+        .await?;
+        let delete = handle(&BrokenStore, request(Method::DELETE, "/items/a", "")).await?;
+        for response in [get, put, delete] {
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(body(&response)["error"], "internal error");
+        }
         Ok(())
     }
 

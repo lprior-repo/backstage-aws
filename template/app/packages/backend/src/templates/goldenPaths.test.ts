@@ -86,6 +86,44 @@ function sampleValues(template: Json): Json {
   };
 }
 
+type ActionSchema = {
+  properties?: Record<string, ActionSchema>;
+  type?: string | string[];
+  enum?: unknown[];
+  items?: ActionSchema;
+};
+
+/** Structural check of literal step inputs; `${{ }}` expressions are skipped. */
+function inputProblems(
+  value: unknown,
+  schema: ActionSchema | undefined,
+  at: string,
+): string[] {
+  if (typeof value === 'string' && value.includes('${{')) return [];
+  if (!schema) return [`${at}: not in the action schema`];
+  const types = ([] as string[]).concat(schema.type ?? []);
+  const actual = Array.isArray(value) ? 'array' : typeof value;
+  if (types.length && !types.includes(actual)) {
+    return [`${at}: expected ${types.join('|')}, got ${actual}`];
+  }
+  if (schema.enum && !schema.enum.includes(value)) {
+    return [
+      `${at}: ${JSON.stringify(value)} not in ${JSON.stringify(schema.enum)}`,
+    ];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item, i) =>
+      inputProblems(item, schema.items ?? {}, `${at}[${i}]`),
+    );
+  }
+  if (value && typeof value === 'object' && schema.properties) {
+    return Object.entries(value).flatMap(([key, child]) =>
+      inputProblems(child, schema.properties?.[key], `${at}.${key}`),
+    );
+  }
+  return [];
+}
+
 function text(files: Map<string, RenderedFile>, file: string): string {
   const found = files.get(file);
   if (!found) {
@@ -154,14 +192,14 @@ describe('golden-path templates', () => {
     let files: Map<string, RenderedFile>;
     let log: string[];
 
-    beforeAll(async () => {
+    async function dryRun(input: Json) {
       const response = await fetch(`${baseUrl}/v2/dry-run`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           authorization: mockCredentials.user.header(),
         },
-        body: JSON.stringify({ template, values, directoryContents }),
+        body: JSON.stringify({ template, values: input, directoryContents }),
       });
       const body = await response.json();
       if (response.status !== 200) {
@@ -169,13 +207,19 @@ describe('golden-path templates', () => {
           `dry-run failed (${response.status}): ${JSON.stringify(body)}`,
         );
       }
-      log = body.log.map((entry: Json) => String(entry.body.message));
-      files = new Map(
-        (body.directoryContents as RenderedFile[]).map(entry => [
-          entry.path,
-          entry,
-        ]),
-      );
+      return {
+        log: body.log.map((entry: Json) => String(entry.body.message)),
+        files: new Map(
+          (body.directoryContents as RenderedFile[]).map(entry => [
+            entry.path,
+            entry,
+          ]),
+        ) as Map<string, RenderedFile>,
+      };
+    }
+
+    beforeAll(async () => {
+      ({ log, files } = await dryRun(values));
 
       if (renderDir) {
         const out = path.join(renderDir, template.metadata.name);
@@ -212,6 +256,38 @@ describe('golden-path templates', () => {
       expect(environments).toEqual(['preview', 'production']);
       // Actions that cannot dry-run are skipped, never failed.
       expect(log.join('\n')).not.toMatch(/error|failed/i);
+    });
+
+    it('passes every step input the real action schemas', async () => {
+      const response = await fetch(`${baseUrl}/v2/actions`, {
+        headers: { authorization: mockCredentials.user.header() },
+      });
+      const actions: Json[] = await response.json();
+      const schemas = new Map(
+        actions.map(action => [action.id, action.schema]),
+      );
+      const problems = template.spec.steps.flatMap((step: Json) => {
+        const schema = schemas.get(step.action);
+        if (!schema) return [`${step.id}: unknown action ${step.action}`];
+        return inputProblems(step.input ?? {}, schema.input, step.id);
+      });
+      expect(problems).toEqual([]);
+    });
+
+    it('renders cleanly when the optional fields are left blank', async () => {
+      const { system: _s, alarmEmail: _a, ...required } = values;
+      const rendered = await dryRun(required);
+      const everything = [...rendered.files.keys()]
+        .map(name => text(rendered.files, name))
+        .join('\n');
+      expect(everything).not.toMatch(/\bundefined\b|\[object Object\]/);
+      expect(text(rendered.files, 'deploy/production.env')).toContain(
+        'TF_VAR_alarm_email=\n',
+      );
+      const docs = parseAllDocuments(
+        text(rendered.files, 'catalog-info.yaml'),
+      ).map(d => d.toJSON());
+      expect(docs.every(doc => doc.spec.system === undefined)).toBe(true);
     });
 
     it('renders the platform baseline', () => {

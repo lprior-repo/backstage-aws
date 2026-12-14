@@ -182,5 +182,5 @@ spec:
         content: |
           1. Bootstrap each AWS account once with admin credentials:
              `make bootstrap ENVIRONMENT=preview APPROVE=yes` (then `production`).
-          2. Add required reviewers to the `production` GitHub Environment.
+          2. Before merging anything to `main`, add required reviewers to the `production` GitHub Environment; until you do, production deploys without approval.
           3. Merge to `main` to deploy preview, then approve production.
