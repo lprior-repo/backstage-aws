@@ -1,8 +1,7 @@
-# Test harness only (never rendered into a service): points a stack at a local
-# moto AWS emulator and keeps state on local disk.
-terraform {
-  backend "local" {}
-}
+# Test harness only (never rendered into a service): points a stack's AWS
+# provider at a local moto emulator. Copy into a stack as zz_moto_override.tf.
+# State backend: use the stack's real S3 backend with AWS_ENDPOINT_URL set, or
+# add a `terraform { backend "local" {} }` override for a quick local run.
 
 provider "aws" {
   access_key                  = "test"

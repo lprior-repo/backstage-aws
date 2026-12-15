@@ -135,9 +135,11 @@ pub(crate) async fn run_terraform_step(terraform: &Path, dir: &Path, args: &[&st
 }
 
 pub(crate) async fn run_app_step(corepack: &OsStr, app_dir: &Path, args: &[&str]) -> Result<()> {
-    let vendored = app_dir.join(".yarn/releases/yarn-4.13.0.cjs");
+    // The child runs with `app_dir` as its working directory, so it must be given the
+    // path relative to that directory (app_dir itself may be relative).
+    let vendored = Path::new(".yarn/releases/yarn-4.13.0.cjs");
     if corepack == OsStr::new("corepack")
-        && vendored.is_file()
+        && app_dir.join(vendored).is_file()
         && let Some(yarn_args) = args.strip_prefix(&["yarn"])
     {
         let mut cmd_args: Vec<&OsStr> = Vec::with_capacity(yarn_args.len().saturating_add(1));

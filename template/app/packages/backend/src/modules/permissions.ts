@@ -15,11 +15,28 @@ import {
 } from '@backstage/plugin-permission-node';
 import { policyExtensionPoint } from '@backstage/plugin-permission-node/alpha';
 import {
+  createScaffolderActionConditionalDecision,
+  scaffolderActionConditions,
+} from '@backstage/plugin-scaffolder-backend/alpha';
+import {
+  actionExecutePermission,
   taskCreatePermission,
   taskReadPermission,
 } from '@backstage/plugin-scaffolder-common/alpha';
 
 export const OPERATOR_GROUP = 'group:default/platform-operators';
+
+/**
+ * The only scaffolder actions operators may run: exactly what the golden-path
+ * templates in catalog/templates use. Anything else (shell-like or filesystem
+ * actions, webhooks, deploy keys) needs an explicit code change here.
+ */
+export const OPERATOR_ACTIONS = [
+  'fetch:template',
+  'publish:github',
+  'github:environment:create',
+  'catalog:register',
+] as const;
 
 const readablePermissions = new Set([
   'catalog.entity.read',
@@ -55,6 +72,15 @@ export class PlatformPermissionPolicy implements PermissionPolicy {
       isPermission(request.permission, taskReadPermission)
     ) {
       return { result: AuthorizeResult.ALLOW };
+    }
+
+    if (isPermission(request.permission, actionExecutePermission)) {
+      const [first, ...rest] = OPERATOR_ACTIONS;
+      const allowed = (actionId: string) =>
+        scaffolderActionConditions.hasActionId({ actionId });
+      return createScaffolderActionConditionalDecision(request.permission, {
+        anyOf: [allowed(first), ...rest.map(allowed)],
+      });
     }
 
     // Includes catalog mutation, inline template dry runs, and cancellation.

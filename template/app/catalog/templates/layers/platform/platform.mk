@@ -2,7 +2,7 @@
 #
 # Service Makefiles define: lint, test, package (zips into dist/) and smoke.
 #   make check                      everything CI runs on a pull request, offline
-#   make deploy ENVIRONMENT=preview STAGE=pr-12   (CI, or APPROVE=yes locally)
+#   make deploy ENVIRONMENT=preview STAGE=pr-12   (GitHub Actions, or APPROVE=yes locally)
 #   make destroy ENVIRONMENT=preview STAGE=pr-12  (ephemeral stages only)
 #   make bootstrap ENVIRONMENT=preview            (once per account, admin creds)
 
@@ -41,7 +41,7 @@ tf-check:
 
 approve-guard:
 	@test -n "$(SERVICE)" -a -n "$(AWS_ACCOUNT_ID)" -a -n "$(AWS_REGION)" || { echo "deploy/$(ENVIRONMENT).env is missing SERVICE, AWS_ACCOUNT_ID or AWS_REGION" >&2; exit 2; }
-	@if [ "$(CI)" != "true" ] && [ "$(APPROVE)" != "yes" ]; then echo "remote changes need CI=true or APPROVE=yes" >&2; exit 3; fi
+	@if [ "$(GITHUB_ACTIONS)" != "true" ] && [ "$(APPROVE)" != "yes" ]; then echo "remote changes need GitHub Actions or APPROVE=yes" >&2; exit 3; fi
 
 tf-init: approve-guard
 	$(TERRAFORM) -chdir=$(TF_APP) init -input=false -reconfigure \
@@ -66,6 +66,7 @@ outputs:
 destroy: tf-init
 	@case "$(STAGE)" in pr-*) ;; *) if [ "$(ALLOW_DESTROY)" != "yes" ]; then echo "refusing to destroy $(STAGE); set ALLOW_DESTROY=yes for a long-lived stage" >&2; exit 3; fi;; esac
 	$(TERRAFORM) -chdir=$(TF_APP) destroy -input=false -auto-approve $(TF_VARS)
+	@case "$(STAGE)" in pr-*) aws s3 rm "s3://$(STATE_BUCKET)/app/$(STAGE).tfstate" --only-show-errors;; esac
 
 bootstrap:
 	@test "$(APPROVE)" = "yes" || { echo "bootstrap changes IAM in $(AWS_ACCOUNT_ID); rerun with APPROVE=yes" >&2; exit 3; }

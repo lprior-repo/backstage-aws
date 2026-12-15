@@ -60,6 +60,18 @@
       "Resource": "*"
     },
     {
+      "Sid": "NeverTouchTerraformState",
+      "Effect": "Deny",
+      "Action": ["s3:*", "kms:*"],
+      "Resource": [
+        ${jsonencode("arn:${partition}:s3:::${state_bucket}")},
+        ${jsonencode("arn:${partition}:s3:::${state_bucket}/*")},
+        ${jsonencode("arn:${partition}:s3:::${service}-*-tfstate-*")},
+        ${jsonencode("arn:${partition}:s3:::${service}-*-tfstate-*/*")},
+        ${jsonencode(state_key_arn)}
+      ]
+    },
+    {
       "Sid": "NoIdentityOrAccountChanges",
       "Effect": "Deny",
       "Action": ["iam:*", "organizations:*", "account:*", "sts:AssumeRole"],

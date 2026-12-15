@@ -11,6 +11,7 @@ import {
   templateDryRunPermission,
 } from '@backstage/plugin-scaffolder-common/alpha';
 import {
+  OPERATOR_ACTIONS,
   OPERATOR_GROUP,
   PlatformPermissionPolicy,
 } from './permissions';
@@ -74,9 +75,9 @@ describe('platform permission policy', () => {
       }),
     ];
     for (const permission of readable) {
-      expect(
-        await guestPolicy.handle({ permission }, user),
-      ).toEqual(await memberPolicy.handle({ permission }, user));
+      expect(await guestPolicy.handle({ permission }, user)).toEqual(
+        await memberPolicy.handle({ permission }, user),
+      );
       expect(await guestPolicy.handle({ permission }, user)).toEqual({
         result: AuthorizeResult.ALLOW,
       });
@@ -106,6 +107,31 @@ describe('platform permission policy', () => {
     ).toEqual({ result: AuthorizeResult.ALLOW });
   });
 
+  it('lets operators run only the golden-path scaffolder actions', async () => {
+    const decision = await policyFor([OPERATOR_GROUP]).handle(
+      { permission: actionExecutePermission },
+      user,
+    );
+    expect(decision).toMatchObject({
+      result: AuthorizeResult.CONDITIONAL,
+      pluginId: 'scaffolder',
+      resourceType: 'scaffolder-action',
+      conditions: {
+        anyOf: OPERATOR_ACTIONS.map(actionId => ({
+          rule: 'HAS_ACTION_ID',
+          resourceType: 'scaffolder-action',
+          params: { actionId },
+        })),
+      },
+    });
+    expect([...OPERATOR_ACTIONS].sort()).toEqual([
+      'catalog:register',
+      'fetch:template',
+      'github:environment:create',
+      'publish:github',
+    ]);
+  });
+
   it('denies inline templates, catalog mutation, and unknown privileges even to operators', async () => {
     const policy = policyFor([OPERATOR_GROUP]);
     const unknown = createPermission({
@@ -113,7 +139,6 @@ describe('platform permission policy', () => {
       attributes: { action: 'create' },
     });
     for (const permission of [
-      actionExecutePermission,
       templateDryRunPermission,
       catalogWrite,
       unknown,
