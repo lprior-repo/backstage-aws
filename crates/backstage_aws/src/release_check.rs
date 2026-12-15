@@ -15,7 +15,7 @@ use std::{
 use tar::Archive;
 
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_DECOMPRESSED_BYTES: u64 = MAX_BINARY_BYTES + 64 * 1024;
 const MAX_COMMAND_OUTPUT_BYTES: usize = 64 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);

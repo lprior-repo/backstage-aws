@@ -269,6 +269,42 @@ fn verify_reports_offline_checks_without_applying() -> TestResult {
         document.pointer("/result/status"),
         Some(&Value::from("local_checks_passed"))
     );
+    let verified = document
+        .pointer("/result/verified_locally")
+        .and_then(Value::as_array)
+        .ok_or("verified_locally is missing")?;
+    assert!(verified.iter().all(|check| {
+        matches!(
+            check.get("status").and_then(Value::as_str),
+            Some("passed" | "failed")
+        )
+    }));
+    let unchecked = document
+        .pointer("/result/not_verified")
+        .and_then(Value::as_array)
+        .ok_or("not_verified is missing")?;
+    assert!(unchecked.iter().any(|check| {
+        check.get("id").and_then(Value::as_str) == Some("release.archive")
+            && check.get("status").and_then(Value::as_str) == Some("not_checked")
+            && check
+                .get("detail")
+                .and_then(Value::as_str)
+                .is_some_and(|detail| detail.contains("release-archive limit"))
+    }));
+    for id in [
+        "aws_account",
+        "release_v0_1_0",
+        "terraform_apply",
+        "up_approve",
+    ] {
+        assert!(
+            unchecked.iter().any(|check| {
+                check.get("id").and_then(Value::as_str) == Some(id)
+                    && check.get("status").and_then(Value::as_str) == Some("not_checked")
+            }),
+            "{id}"
+        );
+    }
     let calls = std::fs::read_to_string(project.join("calls.log"))?;
     assert!(calls.lines().all(|line| !line.contains("apply")));
     assert!(calls.contains("plan -input=false -lock=false -refresh=false -no-color"));
