@@ -44,3 +44,4 @@ crash.*.log
 terraform.tfstate.d/
 .terraform.tfstate.lock.info
 *.tfstate.backup
+/.moon/cache/
