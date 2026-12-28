@@ -6,6 +6,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
 permissions: {}
+# One run at a time per pull request: the destroy that follows a close waits for
+# an earlier package and deploy to finish instead of racing them.
+concurrency:
+  group: pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 jobs:
   package:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.action != 'closed'
@@ -31,6 +36,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      pull-requests: read
     uses: ./.github/workflows/release-stage.yml
     with:
       environment: preview
@@ -40,6 +46,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      pull-requests: read
     uses: ./.github/workflows/release-stage.yml
     with:
       environment: preview

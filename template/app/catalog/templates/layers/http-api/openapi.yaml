@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ${{ values.name }}
-  description: ${{ values.description }}
+  description: ${{ values.description | dump }}
   version: 0.1.0
 paths:
   /health:
