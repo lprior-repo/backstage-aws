@@ -16,8 +16,10 @@ import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import scaffolderPlugin from '@backstage/plugin-scaffolder-backend';
 import githubScaffolderModule from '@backstage/plugin-scaffolder-backend-module-github';
 import { templateEntityV1beta3Validator } from '@backstage/plugin-scaffolder-common';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { parse, parseAllDocuments } from 'yaml';
 
@@ -132,6 +134,36 @@ function text(files: Map<string, RenderedFile>, file: string): string {
     );
   }
   return Buffer.from(found.base64Content, 'base64').toString('utf8');
+}
+
+/**
+ * Runs a rendered workflow step the way GitHub does (`bash -e`), with a stub
+ * `gh` standing in for the pull request's current state.
+ */
+function runWithPullRequest(script: string, gh: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-check-'));
+  try {
+    const output = path.join(dir, 'output');
+    fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh\n${gh}\n`, {
+      mode: 0o755,
+    });
+    fs.writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-c', script], {
+      env: {
+        PATH: `${dir}:${process.env.PATH}`,
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: 'example-org/service',
+        STAGE: 'pr-42',
+      },
+      encoding: 'utf8',
+    });
+    return {
+      status: result.status,
+      output: fs.readFileSync(output, 'utf8'),
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 describe('golden-path templates', () => {
@@ -349,6 +381,71 @@ describe('golden-path templates', () => {
       expect(production).toContain('AWS_ACCOUNT_ID=222222222222\n');
       expect(production).toContain('TF_VAR_alarm_email=oncall@example.com\n');
       expect(production).toContain(`TF_VAR_owner=${values.owner}\n`);
+    });
+
+    it('runs one preview lifecycle at a time for each pull request', () => {
+      const preview = parse(text(files, '.github/workflows/pr-preview.yml'));
+      // The close event must wait for an in-flight package and deploy, and
+      // must never cancel a Terraform apply half way.
+      expect(preview.concurrency).toEqual({
+        group: 'pr-preview-${{ github.event.pull_request.number }}',
+        'cancel-in-progress': false,
+      });
+    });
+
+    it('does not deploy a preview for a pull request that has closed', () => {
+      const release = parse(text(files, '.github/workflows/release-stage.yml'))
+        .jobs.release;
+      const steps: Json[] = release.steps;
+      const deploy = steps.findIndex(step => step.run === 'make deploy');
+      const check = steps[deploy - 1];
+      expect(check).toMatchObject({
+        id: 'pr',
+        if: "inputs.action == 'deploy' && startsWith(inputs.stage, 'pr-')",
+        env: { GH_TOKEN: '${{ github.token }}' },
+      });
+      for (const step of [steps[deploy], steps[deploy + 1]]) {
+        expect(step.if).toBe(
+          "inputs.action == 'deploy' && steps.pr.outputs.state != 'closed'",
+        );
+      }
+
+      const closed = runWithPullRequest(check.run, 'echo closed');
+      expect(closed).toEqual({ status: 0, output: 'state=closed\n' });
+      const open = runWithPullRequest(check.run, 'echo open');
+      expect(open).toEqual({ status: 0, output: 'state=open\n' });
+      // An unreadable state stops the job instead of deploying.
+      expect(runWithPullRequest(check.run, 'exit 1').status).not.toBe(0);
+
+      // GitHub refuses the workflow unless every caller grants what it asks.
+      const callers = ['deploy.yml', 'pr-preview.yml'].flatMap(name =>
+        Object.values<Json>(
+          parse(text(files, `.github/workflows/${name}`)).jobs,
+        ).filter(job => job.uses === './.github/workflows/release-stage.yml'),
+      );
+      expect(callers).toHaveLength(4);
+      for (const job of [release, ...callers]) {
+        expect(job.permissions['pull-requests']).toBe('read');
+      }
+    });
+
+    it('keeps YAML valid for a description that contains YAML syntax', async () => {
+      for (const description of [
+        'Orders: internal API',
+        'Orders "v2" # internal',
+      ]) {
+        const rendered = await dryRun({ ...values, description });
+        const specs = rendered.files.has('openapi.yaml')
+          ? ['openapi.yaml']
+          : [];
+        expect(
+          specs.map(f => parse(text(rendered.files, f)).info.description),
+        ).toEqual(specs.map(() => description));
+        const [component] = parseAllDocuments(
+          text(rendered.files, 'catalog-info.yaml'),
+        ).map(doc => doc.toJSON());
+        expect(component.metadata.description).toBe(description);
+      }
     });
 
     it('describes the service for the catalog', () => {

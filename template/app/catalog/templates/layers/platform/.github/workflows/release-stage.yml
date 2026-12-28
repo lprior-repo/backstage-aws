@@ -28,6 +28,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      pull-requests: read
     environment:
       name: ${{ inputs.environment }}
       url: ${{ steps.result.outputs.url }}
@@ -58,9 +59,23 @@ jobs:
           role-to-assume: ${{ env.DEPLOY_ROLE_ARN }}
           role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
           aws-region: ${{ env.AWS_REGION }}
-      - if: inputs.action == 'deploy'
+      # A pull request can close while this run is still packaging or waiting.
+      # Ask again right before deploying, so a late or re-run job cannot bring
+      # back a preview that was destroyed.
+      - id: pr
+        name: Check the pull request is still open
+        if: inputs.action == 'deploy' && startsWith(inputs.stage, 'pr-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${STAGE#pr-}" --jq .state)"
+          echo "state=${state}" >> "$GITHUB_OUTPUT"
+          if [[ "$state" == "closed" ]]; then
+            echo "::notice::Pull request ${STAGE#pr-} is closed, so ${STAGE} was not deployed."
+          fi
+      - if: inputs.action == 'deploy' && steps.pr.outputs.state != 'closed'
         run: make deploy
-      - if: inputs.action == 'deploy'
+      - if: inputs.action == 'deploy' && steps.pr.outputs.state != 'closed'
         name: Smoke test
         run: make smoke
       - if: inputs.action == 'destroy'
